@@ -145,3 +145,63 @@ export function readSessionMessages(storeDir: string): {
   }
   return messages;
 }
+
+/**
+ * A faux upstream behind Pi's own `ModelRuntime`, for sessions created through
+ * `createAgentSession` (Schritt A). The factory-based `createFauxUpstream` above
+ * injects a stream function into a hand-built `Agent`; a native session fixes
+ * that function to the model runtime, so the provider has to be registered there.
+ */
+export interface NativeFauxUpstream {
+  model: Model<any>;
+  modelRuntime: Awaited<ReturnType<typeof import("@earendil-works/pi-coding-agent").ModelRuntime.create>>;
+  /** Every transcript the model was asked to complete, in order. */
+  readonly seen: Message[][];
+  /** Provider requests so far. More than one means Pi looped again. */
+  readonly callCount: number;
+}
+
+export async function createNativeFauxUpstream(
+  steps: UpstreamStep[],
+  options: FauxUpstreamOptions & { agentDir: string },
+): Promise<NativeFauxUpstream> {
+  const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+  const faux = fauxProvider({
+    models: [
+      {
+        id: "fake-upstream",
+        name: "Fake upstream",
+        contextWindow: options.contextWindow ?? 128_000,
+        maxTokens: 4_096,
+      },
+    ],
+    ...(options.tokensPerSecond === undefined ? {} : { tokensPerSecond: options.tokensPerSecond }),
+    ...(options.tokenSize === undefined ? {} : { tokenSize: options.tokenSize }),
+  });
+
+  const seen: Message[][] = [];
+  faux.setResponses(
+    steps.map((step) => (context: { messages: Message[] }) => {
+      const transcript = structuredClone(context.messages);
+      seen.push(transcript);
+      return typeof step === "function" ? step(transcript) : structuredClone(step);
+    }),
+  );
+
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(options.agentDir, "auth.json"),
+    modelsPath: join(options.agentDir, "models.json"),
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  modelRuntime.registerNativeProvider(faux.provider);
+
+  return {
+    model: faux.getModel(),
+    modelRuntime,
+    seen,
+    get callCount() {
+      return faux.state.callCount;
+    },
+  };
+}

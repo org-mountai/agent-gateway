@@ -53,10 +53,15 @@ src/
   runtimes/fake.ts    deterministic runtime, the executable protocol spec
   runtimes/pi.ts      phase-2 Pi adapter, one low-level Agent per turn
   runtimes/pi-provider.ts   explicit composition for a real OpenAI-chat endpoint
+  runtimes/pi-native.ts     native AgentSession adapter (Schritt A spike)
+  runtimes/pi-mapping.ts    transcript and usage mapping shared by both Pi adapters
+  runtimes/pi-session-store.ts   native session files and routing metadata, shared
+  runtimes/pi-events.ts     callback-to-async-iterable queue, shared
 client/reference-client.ts   standalone client with tool loop, record, replay
 tests/                 contract tests at the HTTP seam
 tests/pi-upstream.ts   fake upstream model on Pi's official faux provider
 tests/pi-adapter.test.ts     Pi adapter contract: suspend, forward, resume by id
+tests/pi-native.test.ts      native session: discovery, tools, delegation, resume
 ```
 
 ## Pi adapter (phase 2)
@@ -73,10 +78,16 @@ Dependencies, pinned exactly:
 | `@earendil-works/pi-ai` | `1.7.0` | Pi message types, `Models`, and the official `fauxProvider()` for the fake upstream |
 | `@earendil-works/pi-coding-agent` | `1.7.0` | `SessionManager` (native session files), `convertToLlm`, and the exported compaction primitives |
 
-`AgentSession` is deliberately **not** used: it pulls extension, settings and
-resource discovery, and it cannot be driven by a fake upstream because
-`ModelRuntime` offers no provider injection. The adapter uses the low-level
-`Agent` plus `SessionManager` instead.
+`AgentSession` is deliberately **not** used by that adapter: it owns prompt,
+skill and tool discovery, which phase 2 wanted to keep out of the loop. The
+adapter uses the low-level `Agent` plus `SessionManager` instead.
+
+An earlier note here claimed `AgentSession` could not be driven by a fake
+upstream because `ModelRuntime` offers no provider injection. That was wrong:
+`ModelRuntime.registerNativeProvider(piAi.fauxProvider().provider)` serves
+`createAgentSession` exactly like the direct `streamFn` injection serves a
+hand-built `Agent`, with no credential and no network. `runtimes/pi-native.ts`
+is the measured result.
 
 ### Native session per conversation
 
@@ -557,7 +568,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 161 contract tests, node:test
+npm test                # 168 tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start
@@ -597,6 +608,82 @@ npm run client -- --replay /tmp/transcript.json
 
 `AGENT_GATEWAY_TOKEN` is the only way a credential enters the reference client;
 it is never written to a transcript.
+
+## Native Pi runtime (Schritt A spike)
+
+`src/runtimes/pi-native.ts` is an `AgentRuntime` over `createAgentSession`: an
+explicit `cwd`, an explicit `agentDir`, a native `SessionManager` in the
+deployment's store, Pi's own resource discovery and Pi's own built-in tools. No
+gateway-written system prompt takes part; `appendSystemPrompt` only appends a
+section below Pi's prompt.
+
+Measured against the installed 1.7.0 SDK, and covered by `tests/pi-native.test.ts`:
+
+| Question | Measured answer |
+|---|---|
+| Discovery | `DefaultResourceLoader({cwd, agentDir})` + `reload()` loads `AGENTS.md`, skills and prompt templates; the prompt arrives as structured `sections` and no replacement prompt exists |
+| Built-in tools | `read`/`bash`/`edit`/`write` are the default active set; a relative path resolves against `cwd` and the tool result reaches the model. Pi's `bash` is the deployment's own shell, **not** a sandbox |
+| Client-tool suspend | `createAgentSession` has no `beforeToolCall` option — `AgentSession` installs that hook from extension `tool_call` handlers, so one inline extension blocks client-owned names with `{block, terminate}`. The call is reported and never runs locally, and the run stops before the next provider request |
+| Tool-name collisions | a custom or extension tool silently replaces a registered tool of the same name; the adapter therefore reads the protocol's *registered* tool names (`getAllTools()`, including inactive ones) and refuses a colliding client tool. Reserving inactive names too is deliberate: an inactive `grep` is still owned by the deployment |
+| Resume | `agent.continue()` after branching to the assistant entry and appending the client's real result. The provider sees that result and the answer is persisted |
+| Text, abort, dispose | `message_update.text_delta` streams; `session.abort()` ends the run with `stopReason: "aborted"`; `dispose()` releases the session |
+| Failed turns | Pi persists every finalized message, so a failed or aborted turn is omitted from the projected context with `appendContextEdit(id, null)` — the file keeps the attempt, the model does not see it, and a retry appears once |
+
+### What this spike does *not* prove
+
+The CLI loads three extensions the SDK does not: `codemode`, `tool_search` and
+MCP. This spike therefore proves AGENTS.md, skills, prompt templates and
+`read`/`bash`/`edit`/`write` — **not** the full toolset a person gets from the
+`pi` binary. Schritt B has to:
+
+- add `createCodemodeExtension()`, `createToolSearchExtension()` and
+  `createMcpExtension()` to the loader's `extensionFactories` as shown in SDK
+  example 14, and activate `codemode`/`tool_search` through the `defaultTools`
+  setting (`["+codemode", "+tool_search"]`) or an explicit `tools` list;
+- call `session.bindExtensions({})` so `session_start` fires and MCP servers
+  connect — nothing in this runtime binds extensions today;
+- prove all of it with a test, including one MCP-exposed tool reaching the model.
+
+That collides with this adapter's current API: `PiNativeLoaderOptions` omits
+`extensionFactories` so the client-tool guard cannot be displaced. Schritt B has
+to decide whether the adapter accepts deployment extension factories (and appends
+its guard after them) or exposes a narrower hook.
+
+Loader lifetime is a second B obligation: resources are discovered once per
+runtime, like the CLI does per process, so a changed `AGENTS.md`, skill or
+extension file is **not** picked up until the runtime is recreated — and the
+registered tool-name set used for collision checks has the same lifetime. Schritt
+B must choose and test a reload policy (per turn, on change, or explicit
+`reload()`) instead of leaving it implicit.
+
+Sampling is a third: `maxTokens`, `temperature` and `toolChoice` are applied by
+wrapping `agent.streamFunction`. The wrapper is no longer the function
+`AgentSession` marked with `markRuntimeStreamFunction(..., modelRuntime)`, so the
+session prepares auth for summaries itself instead of trusting the runtime.
+Schritt B must re-mark the wrapper and cover auth, summaries and compaction with
+tests.
+
+One decision is settled and not a gap: client text is never interpreted as a Pi
+CLI command. User turns are prompted with `expandPromptTemplates: false`, so
+`"/compact"` reaches the model as text and no skill command, extension command or
+prompt template runs on the server. Skills stay prompt context — their listing is
+discovered and announced, which is what a chat client can read.
+
+Open gaps this spike does not close:
+
+- `agent.continue()` bypasses `AgentSession`'s prompt preparation. It therefore
+  skips `before_agent_start` handlers, the pre-run compaction check and the
+  system-prompt diff. A native session is only continued after a real prompt turn
+  created its system-prompt entry; a conversation with no session whose request
+  ends in tool results is refused (`unsupported_turn_shape`) instead of running
+  without a policy.
+- A resumed request sends the system prompt where Pi replayed it, not
+  necessarily as the first message. That is Pi's native continuation layout.
+- A turn that runs a native tool and a client-owned tool in the same batch keeps
+  looping, because early termination needs every result of the batch to set it.
+  The client then receives the call it was handed and the text that followed.
+- The adapter is not composed by `src/composition.ts` yet: Schritt A measures it,
+  Schritt B puts it behind the HTTP contract.
 
 ## Fake runtime script
 

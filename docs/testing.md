@@ -7,7 +7,8 @@ the GUI cases — reopening a conversation, cancellation with repeated aborts, a
 reconnect — are green on both routes. Only reasoning aliases against an upstream
 that actually emits reasoning remain unexercised. The phase-5 slice (prompt file,
 read-only knowledge root, per-turn result budget, reserved tool names) is covered by
-layer 2 — 161 contract tests — and, as a read-only deployment, by layer 5: a
+layer 2 — 161 of the 168 tests are the HTTP contract, the rest measure the
+native-session adapter directly — and, as a read-only deployment, by layer 5: a
 separate companion installation measured on both routes. Nothing in this slice has
 been measured with a write path, a host action or a task owner, because none exists.
 
