@@ -87,3 +87,75 @@ test("tool choices without a neutral meaning are rejected before any runtime sta
     assert.equal(runtime.observations.runs.at(-1)?.toolChoice, toolChoice);
   }
 });
+
+test("max_completion_tokens is accepted as an alias for max_tokens", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const result = await postCompletion(server.url, {
+    model: "assistant",
+    messages: [{ role: "user", content: "hi" }],
+    max_completion_tokens: 48,
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(runtime.observations.runs.at(-1)?.maxTokens, 48);
+});
+
+test("identical max_tokens and max_completion_tokens are accepted", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const result = await postCompletion(server.url, {
+    model: "assistant",
+    messages: [{ role: "user", content: "hi" }],
+    max_tokens: 48,
+    max_completion_tokens: 48,
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(runtime.observations.runs.at(-1)?.maxTokens, 48);
+});
+
+test("conflicting token limits are rejected before any runtime starts", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const result = await postCompletion(server.url, {
+    model: "assistant",
+    messages: [{ role: "user", content: "hi" }],
+    max_tokens: 48,
+    max_completion_tokens: 64,
+  });
+
+  assert.equal(result.status, 400);
+  assert.equal(result.body.error.type, "invalid_request_error");
+  assert.equal(result.body.error.code, "invalid_request");
+  assert.equal(result.body.error.param, "max_completion_tokens");
+  // Neither value may be picked silently, so the runtime is never asked.
+  assert.equal(runtime.observations.runs.length, 0);
+  assert.equal(runtime.observations.started.length, 0);
+});
+
+test("max_completion_tokens enforces the same bounds as max_tokens", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  for (const value of [0, -1, 1.5, "48", null]) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      messages: [{ role: "user", content: "hi" }],
+      max_completion_tokens: value,
+    });
+
+    assert.equal(result.status, 400, `max_completion_tokens ${JSON.stringify(value)} is not a positive integer`);
+    assert.equal(result.body.error.code, "invalid_request");
+    assert.equal(result.body.error.param, "max_completion_tokens");
+  }
+
+  assert.equal(runtime.observations.runs.length, 0);
+});

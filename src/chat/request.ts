@@ -22,6 +22,7 @@ const SUPPORTED_FIELDS = new Set([
   "tool_choice",
   "temperature",
   "max_tokens",
+  "max_completion_tokens",
   "metadata",
   "user",
 ]);
@@ -52,10 +53,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
     throw invalidRequest('"temperature" must be a number between 0 and 2.', "temperature");
   }
 
-  const maxTokens = record["max_tokens"];
-  if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || (maxTokens as number) < 1)) {
-    throw invalidRequest('"max_tokens" must be a positive integer.', "max_tokens");
-  }
+  const maxTokens = parseTokenLimit(record);
 
   const metadata = parseMetadata(record["metadata"]);
 
@@ -69,6 +67,35 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
     ...(maxTokens === undefined ? {} : { maxTokens: maxTokens as number }),
     ...(toolChoice === undefined ? {} : { toolChoice }),
   };
+}
+
+/**
+ * The single positive-integer cap of a request.
+ *
+ * `max_completion_tokens` is the current OpenAI name and `max_tokens` the legacy
+ * one; both mean the same thing to this gateway, so they share one validation
+ * rule and map onto the same runtime field. Sending both is permitted only when
+ * the values agree; a disagreement is refused instead of silently picking one.
+ */
+function parseTokenLimit(record: Record<string, unknown>): number | undefined {
+  const current = positiveInteger(record["max_completion_tokens"], "max_completion_tokens");
+  const legacy = positiveInteger(record["max_tokens"], "max_tokens");
+
+  if (current !== undefined && legacy !== undefined && current !== legacy) {
+    throw invalidRequest(
+      '"max_completion_tokens" and "max_tokens" disagree; send one of them, or the same value in both.',
+      "max_completion_tokens",
+    );
+  }
+  return current ?? legacy;
+}
+
+function positiveInteger(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || (value as number) < 1) {
+    throw invalidRequest(`"${field}" must be a positive integer.`, field);
+  }
+  return value as number;
 }
 
 function parseMessages(value: unknown, limits: GatewayLimits): RuntimeMessage[] {

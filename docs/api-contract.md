@@ -36,8 +36,28 @@ model.
 ### `POST /v1/chat/completions`
 
 Supports `stream: false` and `stream: true`. `messages`, `tools`, `tool_choice`,
-`temperature`, `max_tokens` and client metadata are validated before a runtime
-starts.
+`temperature`, `max_tokens` (or its current name, `max_completion_tokens`) and
+client metadata are validated before a runtime starts.
+
+### Token cap
+
+`max_completion_tokens` and `max_tokens` are the same field under two names and
+share one rule: a positive integer, forwarded as the runtime's `maxTokens`. A
+client may send either name or both:
+
+| Sent | Result |
+|---|---|
+| one of them | that value is the cap |
+| both, equal values | that value is the cap |
+| both, different values | `400 invalid_request_error`, code `invalid_request`, param `max_completion_tokens` |
+| a value that is not a positive integer | `400 invalid_request_error`, param is the field that was sent |
+
+A disagreement is never resolved by preferring one field. Rejecting it keeps the
+cap the client asked for and the cap the model was given identical.
+
+The idempotency fingerprint covers the request body as sent, so the two names with
+the same value are two different requests: a client retrying under one
+idempotency key must repeat the same field name it used the first time.
 
 ## Request identity
 

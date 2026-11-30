@@ -315,6 +315,37 @@ test("sampling parameters travel from the HTTP request to the provider", async (
   assert.equal(upstream.seenOptions[0]?.toolChoice, "auto");
 });
 
+test("a Minis-shaped request with max_completion_tokens reaches the provider", async (t) => {
+  const upstream = createFauxUpstream([() => fauxAssistantMessage("ok")]);
+  const server = await startGateway({
+    runtime: createPiRuntime({
+      storeDir: tempStore(),
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => server.close());
+
+  // Open Minis sends the current OpenAI field name instead of the legacy one.
+  const result = await postCompletion(
+    server.url,
+    {
+      model: "assistant",
+      messages: [{ role: "user", content: "Hallo" }],
+      max_completion_tokens: 64,
+      stream: false,
+    },
+    { "x-agent-conversation-id": "conv-pi-http-max-completion-tokens" },
+  );
+
+  assert.equal(result.status, 200);
+  assert.equal((result.body as ToolCallBody).choices[0]?.message.content, "ok");
+  // The alias becomes the same runtime input, so the provider sees one value.
+  assert.equal(upstream.seenOptions[0]?.maxTokens, 64);
+  assert.equal(upstream.seenOptions[0]?.temperature, undefined);
+});
+
 test("unsupported tool choices never reach the Pi runtime", async (t) => {
   const upstream = createFauxUpstream([() => fauxAssistantMessage("should not happen")]);
   const server = await startGateway({

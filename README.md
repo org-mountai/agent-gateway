@@ -38,7 +38,7 @@ was involved. Conversations and idempotency records live in one process; that is
 still not a production service.
 
 ```sh
-npm test             # 74 contract tests, node:test
+npm test             # 79 contract tests, node:test
 npm run typecheck
 ```
 
@@ -145,6 +145,7 @@ docs/
   plan.md           milestones, verification and deployment sequence
   implementation-notes.md  pinned versions, decisions, measured behavior
   testing.md        protocol tests and the phased verification layers
+  deployment.md     development service runbook: systemd, store, retention
   integrations/
     open-minis.md   observed CLI capabilities and explicit setup procedure
 src/

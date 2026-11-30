@@ -170,6 +170,14 @@ How the adapter addresses the difficult boundary:
   invalid tool arguments itself and asks the provider again, so the budget counts
   every request, not just client-visible turns. Exceeding it fails the turn with
   `step_budget_exceeded`; it never looks like a completed answer.
+- `max_completion_tokens` is accepted as the current name of `max_tokens` and
+  normalized by the HTTP parser onto the single `RuntimeInput.maxTokens` field,
+  so the runtime and the provider see one cap and never learn which name arrived.
+  Validation is shared: a positive integer, otherwise `400 invalid_request` with
+  the offending field as `param`. Sending both names with different values is
+  refused (`400 invalid_request`, param `max_completion_tokens`) instead of
+  silently preferring one; equal values are accepted. Open Minis sends
+  `max_completion_tokens`, which is why the alias exists.
 - `max_tokens`, `temperature` and `tool_choice` travel from the request through
   `RuntimeInput` into Pi's `SimpleStreamOptions` by wrapping the stream function
   (Pi's `Agent` does not forward sampling options itself). Unset values stay
@@ -340,9 +348,10 @@ green on its first run. It is regression protection, not a red→green cycle.
 - Reasoning is emitted only as `reasoning_content` (SSE delta and message field).
   `reasoning` and `reasoning_details` are never emitted, because some clients
   render duplicates.
-- `max_tokens`, `temperature` and `tool_choice` (`auto`/`none`) are validated and
-  forwarded to the runtime; `metadata` and `user` are still validated and not
-  forwarded. Phase 1 had no model, so the fake runtime ignores them.
+- `max_tokens`/`max_completion_tokens`, `temperature` and `tool_choice`
+  (`auto`/`none`) are validated and forwarded to the runtime; `metadata` and
+  `user` are still validated and not forwarded. Phase 1 had no model, so the fake
+  runtime ignores them.
 
 ## Not implemented / remaining boundaries
 
@@ -368,7 +377,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 74 contract tests, node:test
+npm test                # 79 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start
