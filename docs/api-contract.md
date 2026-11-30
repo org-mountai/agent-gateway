@@ -124,6 +124,11 @@ Initial implementation limits will be configurable and tested for:
 - concurrent runs per principal and conversation;
 - maximum agent steps and server tool calls per prompt.
 
+Concurrency inside one conversation is rejected rather than queued: a second
+prompt that arrives while a turn is running gets `409` with code
+`conversation_busy`. Conversations of different principals or logical models are
+independent and never contend.
+
 Errors use a consistent OpenAI-style `error` object with safe machine-readable
 codes. Validation/authentication/authorization/conflict/rate-limit/upstream and
 adapter errors are distinguishable. Raw provider payloads, stack traces and

@@ -1,0 +1,230 @@
+import type { ClientToolCall, ClientToolDefinition, RuntimeMessage } from "../runtime.ts";
+import type { GatewayLimits } from "../limits.ts";
+import { invalidRequest, unsupported } from "../errors.ts";
+
+/** The subset of OpenAI Chat Completions this gateway implements on purpose. */
+export interface ChatRequest {
+  model: string;
+  stream: boolean;
+  messages: RuntimeMessage[];
+  clientTools: ClientToolDefinition[];
+  temperature?: number;
+  maxTokens?: number;
+  metadata: Record<string, string>;
+}
+
+const SUPPORTED_FIELDS = new Set([
+  "model",
+  "messages",
+  "stream",
+  "tools",
+  "tool_choice",
+  "temperature",
+  "max_tokens",
+  "metadata",
+  "user",
+]);
+
+export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequest {
+  const record = asRecord(body, "body");
+
+  for (const field of Object.keys(record)) {
+    if (!SUPPORTED_FIELDS.has(field)) {
+      throw unsupported(`Field "${field}" is not supported by this gateway.`, field);
+    }
+  }
+
+  const model = record["model"];
+  if (typeof model !== "string" || model.length === 0) {
+    throw invalidRequest('"model" must be a non-empty string.', "model");
+  }
+
+  const stream = record["stream"] ?? false;
+  if (typeof stream !== "boolean") throw invalidRequest('"stream" must be a boolean.', "stream");
+
+  const messages = parseMessages(record["messages"], limits);
+  const clientTools = parseTools(record["tools"], limits);
+  parseToolChoice(record["tool_choice"], clientTools);
+
+  const temperature = record["temperature"];
+  if (temperature !== undefined && (typeof temperature !== "number" || temperature < 0 || temperature > 2)) {
+    throw invalidRequest('"temperature" must be a number between 0 and 2.', "temperature");
+  }
+
+  const maxTokens = record["max_tokens"];
+  if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || (maxTokens as number) < 1)) {
+    throw invalidRequest('"max_tokens" must be a positive integer.', "max_tokens");
+  }
+
+  const metadata = parseMetadata(record["metadata"]);
+
+  return {
+    model,
+    stream,
+    messages,
+    clientTools,
+    metadata,
+    ...(temperature === undefined ? {} : { temperature: temperature as number }),
+    ...(maxTokens === undefined ? {} : { maxTokens: maxTokens as number }),
+  };
+}
+
+function parseMessages(value: unknown, limits: GatewayLimits): RuntimeMessage[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw invalidRequest('"messages" must be a non-empty array.', "messages");
+  }
+  if (value.length > limits.maxMessages) {
+    throw invalidRequest(
+      `"messages" must not exceed ${limits.maxMessages} entries.`,
+      "messages",
+      "too_many_messages",
+    );
+  }
+
+  return value.map((entry, index) => {
+    const message = asRecord(entry, `messages[${index}]`);
+    const role = message["role"];
+    const content = message["content"];
+    const where = `messages[${index}]`;
+
+    switch (role) {
+      case "system":
+      case "developer":
+        return { role, content: textContent(content, where) };
+      case "user":
+        return { role, content: textContent(content, where) };
+      case "assistant": {
+        const toolCalls = parseAssistantToolCalls(message["tool_calls"], where);
+        const text = content === null || content === undefined ? "" : textContent(content, where);
+        if (text.length === 0 && toolCalls.length === 0) {
+          throw invalidRequest(`${where} must contain content or tool_calls.`, where);
+        }
+        return { role, content: text, toolCalls };
+      }
+      case "tool": {
+        const toolCallId = message["tool_call_id"];
+        if (typeof toolCallId !== "string" || toolCallId.length === 0) {
+          throw invalidRequest(`${where} must contain "tool_call_id".`, `${where}.tool_call_id`);
+        }
+        return { role, toolCallId, content: textContent(content, where) };
+      }
+      default:
+        throw unsupported(`Message role "${String(role)}" is not supported.`, `${where}.role`);
+    }
+  });
+}
+
+function textContent(value: unknown, where: string): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    throw unsupported(
+      `${where}.content uses content parts (images/audio); only plain text is supported.`,
+      `${where}.content`,
+    );
+  }
+  throw invalidRequest(`${where}.content must be a string.`, `${where}.content`);
+}
+
+function parseAssistantToolCalls(value: unknown, where: string): ClientToolCall[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw invalidRequest(`${where}.tool_calls must be an array.`, `${where}.tool_calls`);
+  }
+
+  return value.map((entry, index) => {
+    const at = `${where}.tool_calls[${index}]`;
+    const call = asRecord(entry, at);
+    const id = call["id"];
+    if (typeof id !== "string" || id.length === 0) {
+      throw invalidRequest(`${at}.id must be a non-empty string.`, `${at}.id`);
+    }
+    if (call["type"] !== "function") {
+      throw unsupported('Only "function" tool calls are supported.', `${at}.type`);
+    }
+    const fn = asRecord(call["function"], `${at}.function`);
+    const name = fn["name"];
+    if (typeof name !== "string" || name.length === 0) {
+      throw invalidRequest(`${at}.function.name must be a non-empty string.`, `${at}.function.name`);
+    }
+    const args = fn["arguments"] ?? "{}";
+    if (typeof args !== "string") {
+      throw invalidRequest(`${at}.function.arguments must be a JSON string.`, `${at}.function.arguments`);
+    }
+    return { id, name, arguments: args };
+  });
+}
+
+function parseTools(value: unknown, limits: GatewayLimits): ClientToolDefinition[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw invalidRequest('"tools" must be an array.', "tools");
+  if (value.length > limits.maxClientTools) {
+    throw invalidRequest(
+      `"tools" must not exceed ${limits.maxClientTools} entries.`,
+      "tools",
+      "too_many_tools",
+    );
+  }
+
+  return value.map((entry, index) => {
+    const at = `tools[${index}]`;
+    const tool = asRecord(entry, at);
+    if (tool["type"] !== "function") {
+      throw unsupported('Only "function" tools are supported.', `${at}.type`);
+    }
+    const fn = asRecord(tool["function"], `${at}.function`);
+    const name = fn["name"];
+    if (typeof name !== "string" || name.length === 0) {
+      throw invalidRequest(`${at}.function.name must be a non-empty string.`, `${at}.function.name`);
+    }
+    const description = fn["description"];
+    if (description !== undefined && typeof description !== "string") {
+      throw invalidRequest(`${at}.function.description must be a string.`, `${at}.function.description`);
+    }
+    return {
+      name,
+      ...(description === undefined ? {} : { description }),
+      ...(fn["parameters"] === undefined ? {} : { parameters: fn["parameters"] }),
+    };
+  });
+}
+
+function parseToolChoice(value: unknown, tools: ClientToolDefinition[]): void {
+  if (value === undefined || value === null) return;
+  if (value === "auto" || value === "none" || value === "required") return;
+  if (typeof value === "object") {
+    const choice = value as Record<string, unknown>;
+    if (choice["type"] === "function") {
+      const fn = asRecord(choice["function"], "tool_choice.function");
+      const name = fn["name"];
+      if (typeof name !== "string" || !tools.some((tool) => tool.name === name)) {
+        throw invalidRequest('"tool_choice" names a tool that was not offered.', "tool_choice");
+      }
+      return;
+    }
+  }
+  throw unsupported(
+    '"tool_choice" only supports "auto", "none", "required" or a named function.',
+    "tool_choice",
+  );
+}
+
+function parseMetadata(value: unknown): Record<string, string> {
+  if (value === undefined || value === null) return {};
+  const record = asRecord(value, "metadata");
+  const entries: [string, string][] = [];
+  for (const [key, entry] of Object.entries(record)) {
+    if (typeof entry !== "string") throw invalidRequest("metadata values must be strings.", `metadata.${key}`);
+    entries.push([key, entry]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function asRecord(value: unknown, where: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidRequest(
+      `${where} must be a JSON object.`,
+      where === "body" ? null : where,
+    );
+  }
+  return value as Record<string, unknown>;
+}

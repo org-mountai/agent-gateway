@@ -1,6 +1,6 @@
 # Implementation plan
 
-Status: initial planning complete, implementation not started, 2026-11-30
+Status: phase 0 complete, phase 1 implemented (protocol harness), 2026-11-30
 
 ## Guiding constraint
 
@@ -13,8 +13,8 @@ acceptance result and can stop without leaving a half-migrated client setup.
 - [x] Public generic repository, MIT license and no personal configuration.
 - [x] Architecture, proposed API contract and phased verification documented.
 - [x] Open Minis iOS access and CLI capabilities inspected read-only.
-- [ ] Choose the actual runtime package versions in the implementation commit.
-- [ ] Confirm repository packaging/tooling through installed dependencies rather
+- [x] Choose the actual runtime package versions in the implementation commit.
+- [x] Confirm repository packaging/tooling through installed dependencies rather
       than assuming a preferred package manager is available.
 
 **Exit:** the design is reviewable and the client test procedure is concrete.
@@ -39,6 +39,9 @@ No Pi dependency is necessary to test the core. No real provider key is used.
 
 **Exit:** all local contract tests pass, including streamed client tool calls.
 The test suite documents unsupported behavior rather than silently accepting it.
+
+Implemented; see [implementation-notes.md](implementation-notes.md) for pinned
+versions, decisions and deliberate wire deviations.
 
 ## Phase 2 — Pi adapter spike
 

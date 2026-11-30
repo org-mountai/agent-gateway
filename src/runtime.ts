@@ -1,0 +1,79 @@
+/**
+ * The core needs semantics, not runtime-shaped payloads. This interface is the
+ * draft from docs/architecture.md, narrowed to what the fake runtime and the
+ * protocol harness actually exercise in phase 1.
+ */
+
+/** A tool the client owns and executes. The gateway only ever forwards it. */
+export interface ClientToolDefinition {
+  name: string;
+  description?: string;
+  /** JSON Schema as supplied by the client; validated, never interpreted here. */
+  parameters?: unknown;
+}
+
+/** A tool call the runtime wants the client to perform. */
+export interface ClientToolCall {
+  id: string;
+  name: string;
+  /** Raw JSON string, exactly as it must appear on the wire. */
+  arguments: string;
+}
+
+export type RuntimeMessage =
+  | { role: "system"; content: string }
+  | { role: "developer"; content: string }
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; toolCalls: ClientToolCall[] }
+  | { role: "tool"; toolCallId: string; content: string };
+
+export interface ConversationStart {
+  /** Gateway-scoped identity: already namespaced by principal and logical model. */
+  conversationId: string;
+  model: string;
+}
+
+export interface ConversationReference {
+  conversationId: string;
+}
+
+export interface RuntimeInput {
+  /** Full validated transcript for this turn, oldest first. */
+  messages: RuntimeMessage[];
+  /** Client tools offered for this turn. The runtime must never execute them. */
+  clientTools: ClientToolDefinition[];
+  requestId: string;
+  deviceId?: string;
+}
+
+export interface Usage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export type RuntimeFailure = {
+  code: string;
+  message: string;
+};
+
+export type RuntimeEvent =
+  | { type: "text.delta"; text: string }
+  | { type: "reasoning.delta"; text: string }
+  | { type: "tool.call"; call: ClientToolCall }
+  | { type: "server_tool.started"; callId: string; name: string }
+  | { type: "server_tool.finished"; callId: string; name: string; isError: boolean }
+  | { type: "usage"; usage: Usage }
+  | { type: "completed"; finishReason: "stop" | "length" | "tool_calls" }
+  | { type: "failed"; error: RuntimeFailure };
+
+export interface RuntimeConversation {
+  readonly reference: ConversationReference;
+  run(input: RuntimeInput, signal: AbortSignal): AsyncIterable<RuntimeEvent>;
+  dispose(): Promise<void>;
+}
+
+export interface AgentRuntime {
+  startConversation(input: ConversationStart): Promise<RuntimeConversation>;
+  resumeConversation(reference: ConversationReference): Promise<RuntimeConversation>;
+}

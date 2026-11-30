@@ -19,10 +19,20 @@ the gateway core. A deployment supplies those through configuration and plugins.
 
 ## Status
 
-**Design phase.** No production endpoint is running yet. The first milestone is
-an executable, fake-runtime protocol test followed by a single explicitly chosen
-client tool. See [the architecture](docs/architecture.md) and
-[the implementation plan](docs/plan.md).
+**Phase 1 implemented: protocol harness without a model.** A Node.js/TypeScript
+core serves `GET /healthz`, `GET /v1/models` and `POST /v1/chat/completions`
+(JSON and SSE) on top of a deterministic fake runtime, with a standalone
+reference client that records and replays transcripts. Client tool calls are
+returned to the client and never executed on the server.
+
+No Pi adapter, no provider, no credential exists in this repository yet. See
+[the architecture](docs/architecture.md), [the implementation plan](docs/plan.md)
+and [the phase 1 implementation notes](docs/implementation-notes.md).
+
+```sh
+npm test             # contract tests at the HTTP seam
+npm run typecheck
+```
 
 ## Why not a plain LLM proxy?
 
