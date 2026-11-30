@@ -380,6 +380,26 @@ green on its first run. It is regression protection, not a red→green cycle.
   (`auto`/`none`) are validated and forwarded to the runtime; `metadata` and
   `user` are still validated and not forwarded. Phase 1 had no model, so the fake
   runtime ignores them.
+- `reasoning_effort` is validated against Pi's `ThinkingLevel` set
+  (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) and carried as
+  `RuntimeInput.reasoningEffort`, so a client preference is never silently lost
+  in the parser. It is **not forwarded and not applied** by the current
+  composition, and nothing in this repository activates a mapping. Two measured
+  reasons, both from the pinned versions:
+
+  - Pi 1.7.0 can only put an effort on the wire when the model descriptor says
+    `reasoning: true`; `src/runtimes/pi-provider.ts` sets `reasoning: false`, so
+    `streamSimple` clamps every level to `off` and emits nothing.
+  - With `reasoning: true` and no `thinkingLevelMap`, Pi would pass the level
+    string through verbatim. On a DeepSeek-family base URL that means
+    `reasoning_effort: "xhigh"` (Pi's `deepseek` thinking format), a tier whose
+    ladder is `low`/`high`/`max` — a new upstream `400` instead of a fix. A
+    mapping therefore needs a per-level map, not a boolean.
+
+  `off`/`none`/`auto` are refused instead of accepted-with-no-effect: leaving the
+  field out is this gateway's way to say "no preference", and one meaning per
+  value is what keeps the wire readable. Client evidence for the field's shape is
+  in the [Open Minis notes](integrations/open-minis.md#reasoning-effort).
 
 ## Not implemented / remaining boundaries
 
@@ -405,7 +425,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 91 contract tests, node:test
+npm test                # 94 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start

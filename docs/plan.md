@@ -145,7 +145,10 @@ produced the three real compatibility fixes recorded in
 Still open, as separate steps rather than part of this exit:
 
 - **Bifrost** in front of the gateway, then the same text, streaming and tool
-  tests again (item 6 above) — not started;
+  tests again (item 6 above) — not started; the configuration surface, the
+  no-transparency finding and the test sequence are prepared in
+  [the Bifrost notes](integrations/bifrost.md) and wait for a safe admin path to
+  an instance;
 - items 4 and 5 above: continuity after reopening the chat, cancellation and
   reconnect behaviour through the real client UI.
 

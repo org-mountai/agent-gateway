@@ -147,7 +147,9 @@ For both direct and Bifrost paths, compare:
 
 If Bifrost changes semantics, prefer its documented custom OpenAI provider
 configuration or use the direct private route. Do not add a second translation
-proxy to hide an unmeasured incompatibility.
+proxy to hide an unmeasured incompatibility. The prepared sequence, the
+per-setting checklist and the abort criterion live in
+[the Bifrost notes](integrations/bifrost.md); Bifrost has still not been run.
 
 ## Known client-specific regression to include
 

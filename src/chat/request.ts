@@ -1,4 +1,11 @@
-import type { ClientToolCall, ClientToolDefinition, RuntimeMessage, RuntimeToolChoice } from "../runtime.ts";
+import { REASONING_EFFORTS } from "../runtime.ts";
+import type {
+  ClientToolCall,
+  ClientToolDefinition,
+  ReasoningEffort,
+  RuntimeMessage,
+  RuntimeToolChoice,
+} from "../runtime.ts";
 import type { GatewayLimits } from "../limits.ts";
 import { invalidRequest, unsupported } from "../errors.ts";
 
@@ -10,6 +17,8 @@ export interface ChatRequest {
   clientTools: ClientToolDefinition[];
   temperature?: number;
   maxTokens?: number;
+  /** Client-requested reasoning depth; a preference, never a policy override. */
+  reasoningEffort?: ReasoningEffort;
   /**
    * `stream_options.include_usage` as sent. Absent means the gateway default of
    * reporting usage on the terminating chunk; only a streamed answer can carry it.
@@ -28,6 +37,7 @@ const SUPPORTED_FIELDS = new Set([
   "temperature",
   "max_tokens",
   "max_completion_tokens",
+  "reasoning_effort",
   "stream_options",
   "metadata",
   "user",
@@ -60,6 +70,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
   }
 
   const maxTokens = parseTokenLimit(record);
+  const reasoningEffort = parseReasoningEffort(record["reasoning_effort"]);
   const includeUsage = parseStreamOptions(record["stream_options"], stream);
 
   const metadata = parseMetadata(record["metadata"]);
@@ -72,6 +83,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
     metadata,
     ...(temperature === undefined ? {} : { temperature: temperature as number }),
     ...(maxTokens === undefined ? {} : { maxTokens: maxTokens as number }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(includeUsage === undefined ? {} : { includeUsage }),
     ...(toolChoice === undefined ? {} : { toolChoice }),
   };
@@ -128,6 +140,27 @@ function parseTokenLimit(record: Record<string, unknown>): number | undefined {
     );
   }
   return current ?? legacy;
+}
+
+/**
+ * The client's reasoning depth, if it sent one.
+ *
+ * Only the levels Pi can express are accepted, and only as an exact string. The
+ * field is a preference, so a level this deployment cannot apply is not an
+ * error — but a value outside the vocabulary is, because silently accepting an
+ * unknown tier would tell the client something the model never received. "off"
+ * is not in the set: a client that does not want to influence reasoning omits
+ * the field, which keeps one meaning per value.
+ */
+function parseReasoningEffort(value: unknown): ReasoningEffort | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !(REASONING_EFFORTS as readonly string[]).includes(value)) {
+    throw invalidRequest(
+      `"reasoning_effort" must be one of ${REASONING_EFFORTS.join(", ")}.`,
+      "reasoning_effort",
+    );
+  }
+  return value as ReasoningEffort;
 }
 
 function positiveInteger(value: unknown, field: string): number | undefined {

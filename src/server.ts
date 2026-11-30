@@ -313,6 +313,7 @@ async function runCompletion(input: CompletionInput): Promise<void> {
           ...(deviceId === undefined ? {} : { deviceId }),
           ...(chat.maxTokens === undefined ? {} : { maxTokens: chat.maxTokens }),
           ...(chat.temperature === undefined ? {} : { temperature: chat.temperature }),
+          ...(chat.reasoningEffort === undefined ? {} : { reasoningEffort: chat.reasoningEffort }),
           ...(chat.toolChoice === undefined ? {} : { toolChoice: chat.toolChoice }),
         },
         controller.signal,

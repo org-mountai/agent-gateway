@@ -128,6 +128,38 @@ logical model id the gateway exposes. A bare logical model name may select a
 different provider, so the entry-qualified spec is the safe choice when a
 conversation must be pinned to this gateway.
 
+## Reasoning effort
+
+Measured against the client's own source (`OpenMinis/OpenMinis`, read 2026-11-30;
+no device access) after the gateway answered a real request with
+`400 Field "reasoning_effort" is not supported`.
+
+- On a custom OpenAI-compatible provider (Chat Completions, the path this
+  gateway is configured on) the client's last-resort rule
+  `openai-compatible-default` writes the **root** field `reasoning_effort`.
+- It is written only while the session's thinking level is enabled. With the
+  level off, the custom-provider case omits the field entirely — it never sends
+  `"none"`. The app's own default is off (`group.defaultThinkingLevel ?? .off`),
+  so a request that carries the field means a stored level: a group default or a
+  per-chat choice. The two are indistinguishable on the wire.
+- Values are `low`, `medium`, `high`, `xhigh`, and `max` (`max` and the
+  client-side "ultra" toggle both spell `"max"`). The offered ceiling for a model
+  the client's catalog does not know is `xhigh`, so `max` appears only when a
+  ceiling rule raises it. `minimal` is never sent.
+- The client treats a custom base URL as "may reason" even when the catalog says
+  otherwise, because a relay's `/v1/models` routinely carries no capability
+  metadata. That is why the field arrived here at all: this gateway publishes no
+  capability hints.
+- Model ids containing `deepseek`, `glm`, `kimi` or `minimax` with no declared
+  tiers get no field at all; the logical id `assistant` is not one of them.
+
+The gateway therefore accepts the field as a preference and keeps the
+server-owned default authoritative — see
+[the API contract](../api-contract.md#reasoning-effort) and
+[implementation notes](../implementation-notes.md#wire-deviations-from-openai-on-purpose).
+It is a live compatibility surface: a client update could change the emitted
+value set, so the accepted set is Pi's, not a guess about the client.
+
 ## Conversation identity: observed, and answered
 
 Open Minis does not send `X-Agent-Conversation-Id` through this provider path.

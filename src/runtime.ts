@@ -40,6 +40,17 @@ export interface ConversationReference {
 /** Tool selection as requested by the client, normalized by the request parser. */
 export type RuntimeToolChoice = "auto" | "none" | "required" | { name: string };
 
+/**
+ * Thinking levels a client may request, spelled as Pi's `ThinkingLevel`.
+ *
+ * "off" is deliberately absent: a client that wants no reasoning preference
+ * simply omits the field, so there is one way to say it. `minimal` is accepted
+ * because Pi accepts it, even though the first client never sends it.
+ */
+export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
 export interface RuntimeInput {
   /** Full validated transcript for this turn, oldest first. */
   messages: RuntimeMessage[];
@@ -51,6 +62,16 @@ export interface RuntimeInput {
   maxTokens?: number;
   temperature?: number;
   toolChoice?: RuntimeToolChoice;
+  /**
+   * Client-requested reasoning depth, validated by the request parser.
+   *
+   * This is a sampling preference, never policy: the deployment's reasoning
+   * default, the system prompt, the server tools and the session stay
+   * server-owned. A runtime whose model path has no effort mapping records the
+   * value and does not apply it — the gateway must not claim the client's wish
+   * was honoured, and must not fail a request merely because it cannot be.
+   */
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface Usage {

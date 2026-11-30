@@ -37,7 +37,8 @@ model.
 
 Supports `stream: false` and `stream: true`. `messages`, `tools`, `tool_choice`,
 `temperature`, `max_tokens` (or its current name, `max_completion_tokens`),
-`stream_options` and client metadata are validated before a runtime starts.
+`reasoning_effort`, `stream_options` and client metadata are validated before a
+runtime starts.
 
 ### Token cap
 
@@ -76,6 +77,33 @@ report:
 
 Nothing in `stream_options` is forwarded upstream. Non-streamed responses always
 report `usage`, because there is no stream to suppress it in.
+
+### Reasoning effort
+
+`reasoning_effort` is the one field that describes the client's *wish* about
+reasoning depth without being allowed to own it.
+
+| Sent | Result |
+|---|---|
+| omitted | no client preference; the deployment's reasoning default applies |
+| `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` or `"max"` | accepted, validated, recorded on the runtime input |
+| any other string, including `"off"`, `"none"` and `"auto"` | `400 invalid_request_error`, code `invalid_request`, param `reasoning_effort` |
+| a non-string (number, boolean, `null`, array, object) | same refusal |
+
+"Off" is not a value here: a client that wants no influence over reasoning omits
+the field, so every accepted value means exactly one thing.
+
+Authority is unchanged by this field. The system prompt, the server tools, the
+session and the deployment's reasoning default stay server-owned, and the value
+is a sampling preference next to `temperature` — not a policy switch. On a
+deployment whose model path has no effort mapping (the current composition: Pi's
+`openai-completions` with `reasoning: false`) the value is accepted and recorded
+but **not applied**: the answer is produced under the server default, and the
+gateway makes no claim that the requested depth was honoured. Documenting that
+inertness is deliberate; a silent acceptance without saying so would be a false
+promise, and a `400` for a level the client's UI chose would break the client
+rather than protect the server. See
+[implementation notes](implementation-notes.md#wire-deviations-from-openai-on-purpose).
 
 ## Request identity
 

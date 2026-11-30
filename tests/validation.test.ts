@@ -234,3 +234,54 @@ test("an unknown field inside stream_options is refused, not ignored", async (t)
   assert.equal(result.body.error.param, "stream_options.include_obfuscation");
   assert.equal(runtime.observations.runs.length, 0);
 });
+
+/**
+ * Open Minis sends `reasoning_effort` whenever its own thinking level is enabled,
+ * on the OpenAI-compatible provider path it uses for this gateway. The field is a
+ * client preference, not a policy: it is accepted, validated against Pi's thinking
+ * levels and recorded on the runtime input, but this deployment maps nothing, so
+ * the server-owned default stays authoritative.
+ */
+test("a client reasoning effort is accepted, validated and recorded on the runtime input", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      messages: [{ role: "user", content: "hi" }],
+      reasoning_effort: level,
+    });
+
+    assert.equal(result.status, 200, `"${level}" must be accepted: ${JSON.stringify(result.body)}`);
+  }
+
+  assert.deepEqual(
+    runtime.observations.runs.map((run) => run.reasoningEffort),
+    ["minimal", "low", "medium", "high", "xhigh", "max"],
+  );
+});
+
+test("a reasoning effort outside the supported levels is refused, not ignored", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  // "off"/"none"/"auto" are absent by contract, not values: leaving the field out
+  // is how this gateway says "no client preference".
+  for (const value of ["off", "none", "auto", "ultra", "HIGH", "", " high", 3, true, null, ["high"], { level: "high" }]) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      messages: [{ role: "user", content: "hi" }],
+      reasoning_effort: value,
+    });
+
+    assert.equal(result.status, 400, `reasoning_effort ${JSON.stringify(value)} must be refused`);
+    assert.equal(result.body.error.type, "invalid_request_error");
+    assert.equal(result.body.error.code, "invalid_request");
+    assert.equal(result.body.error.param, "reasoning_effort");
+  }
+
+  assert.equal(runtime.observations.runs.length, 0);
+});

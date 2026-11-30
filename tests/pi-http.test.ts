@@ -453,3 +453,42 @@ test("a suspended call resumes after the gateway and runtime are rebuilt", async
     "the native placeholder was replaced, not replayed",
   );
 });
+
+test("a Minis-shaped reasoning_effort request reaches the provided model unchanged", async (t) => {
+  const upstream = createFauxUpstream([() => fauxAssistantMessage("ok")]);
+  const server = await startGateway({
+    runtime: createPiRuntime({
+      storeDir: tempStore(),
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => server.close());
+
+  // What Open Minis sends when its thinking level is enabled: a root effort tier.
+  const result = await postCompletion(
+    server.url,
+    {
+      model: "assistant",
+      messages: [{ role: "user", content: "Hallo" }],
+      max_completion_tokens: 64,
+      reasoning_effort: "xhigh",
+      stream: false,
+    },
+    { "x-agent-conversation-id": "conv-pi-http-reasoning-effort" },
+  );
+
+  assert.equal(result.status, 200);
+  assert.equal((result.body as ToolCallBody).choices[0]?.message.content, "ok");
+
+  // The preference is recorded on the runtime input instead of being lost.
+  // The provider options stay untouched: this composition declares no reasoning
+  // mapping, so Pi receives no reasoning level and the server default stands.
+  assert.equal(upstream.seenOptions[0]?.reasoning, undefined);
+  assert.equal(upstream.seenOptions[0]?.maxTokens, 64);
+  assert.equal(upstream.seenOptions[0]?.temperature, undefined);
+  const system = upstream.seen[0]?.[0];
+  assert.equal(system?.role, "system");
+  assert.match(JSON.stringify(system), /You are the gateway\./);
+});

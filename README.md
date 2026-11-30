@@ -48,7 +48,7 @@ header (see [the API contract](docs/api-contract.md) and
 gateway (Bifrost) has **not** been tested.
 
 ```sh
-npm test             # 91 contract tests, node:test
+npm test             # 94 contract tests, node:test
 npm run typecheck
 ```
 
@@ -158,6 +158,7 @@ docs/
   deployment.md     development service runbook: systemd, store, retention
   integrations/
     open-minis.md   observed CLI capabilities and explicit setup procedure
+    bifrost.md      proxy configuration surface and test plan, not yet run
 src/
   composition.ts    development composition: fake by default, `pi` on request
   main.ts           entrypoint
