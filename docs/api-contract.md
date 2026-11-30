@@ -142,14 +142,41 @@ authenticated principal and the requested logical model, and a conversation
 matches only when its unanswered call set is *identical* — not overlapping, not
 similar, and never by tool name or transcript resemblance. The call id locates a
 conversation inside a namespace the bearer credential already established; it is
-not a capability and must not be treated as one. A conversation is a candidate
-only while the gateway process holds it in memory, so after a restart the fallback
-applies once that conversation has been reopened by its explicit id.
+not a capability and must not be treated as one.
+
+A conversation is a candidate while the gateway holds it in memory **and** while
+the runtime can still find it in what it persisted. On the Pi adapter that is the
+conversation's own routing metadata, which records the scope it belongs to and the
+calls it still waits for, so a restarted gateway answers a header-less tool result
+without a second index, a second store or a loosened check. The candidate rule is
+unchanged: same principal, same logical model, identical call set; zero matches
+stays `tool_result_mismatch` and several stay `ambiguous_tool_result`. Persisted
+state that cannot name its scope (a version-1 record, or a runtime driven without
+one) is simply not a candidate — it remains usable by its explicit conversation
+id, it just cannot be recovered by call id.
 
 ## Standard messages
 
 The adapter translates `system`, `developer`, `user`, `assistant` and `tool`
 messages into the runtime's native representation.
+
+`content` is either a string or an array of **text** content parts, for every
+role:
+
+| Content | Result |
+|---|---|
+| a string | used as sent |
+| `[{"type":"text","text":"…"}, …]` | parts concatenated in the order sent, no separator |
+| an array containing any other `type` (`image_url`, `input_audio`, `file`, …) | `400 invalid_request_error`, code `unsupported_parameter`, param `messages[n].content` |
+| an empty array, a non-object part, a missing/empty `type`, a non-string `text` | `400 invalid_request_error`, code `invalid_request`, same param |
+
+Extra keys inside a text part (`cache_control`, provider metadata) are ignored, not
+interpreted: the part is plain text, and a cache hint is neither forwarded nor
+turned into prompt content. Text parts exist because real clients send them —
+Open Minis emits several text blocks in one message whenever text shares a message
+with tool results ([notes](integrations/open-minis.md#content-parts-after-an-abort)).
+Audio and image parts stay refused: this route is text-only, and dropping an
+attachment silently would answer a question the model never saw.
 
 - Incoming `system`/`developer` content is client context, not a permission to
   replace the server-owned system policy.

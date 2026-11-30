@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startGateway, postCompletion, bearer, readSse, ALPHA } from "./helpers.ts";
+import { startGateway, postCompletion, bearer, readSse, ALPHA, BETA } from "./helpers.ts";
 import { createPiRuntime } from "../src/runtimes/pi.ts";
 import { createFauxUpstream, fauxAssistantMessage, fauxToolCall, tempStore } from "./pi-upstream.ts";
 
@@ -491,4 +491,235 @@ test("a Minis-shaped reasoning_effort request reaches the provided model unchang
   const system = upstream.seen[0]?.[0];
   assert.equal(system?.role, "system");
   assert.match(JSON.stringify(system), /You are the gateway\./);
+});
+
+test("a suspended call resumes after a rebuilt gateway without a conversation header", async (t) => {
+  const storeDir = tempStore();
+  const upstream = createFauxUpstream([
+    () =>
+      fauxAssistantMessage(
+        { type: "toolCall", id: "call_recovered_1", name: "device_time", arguments: {}, thoughtSignature: "sig-recovered" },
+        { stopReason: "toolUse" },
+      ),
+    () => fauxAssistantMessage("Nach dem Neustart zwölf Uhr."),
+  ]);
+
+  // First process. Open Minis sends no conversation header, so the call id is the
+  // only thing linking the two HTTP requests.
+  const first = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  const turn1 = await postCompletion(first.url, { model: "assistant", tools: TOOLS, messages: [USER] });
+  assert.equal(turn1.status, 200, JSON.stringify(turn1.body));
+  const call = (turn1.body as ToolCallBody).choices[0]?.message.tool_calls?.[0];
+  assert.equal(call?.id, "call_recovered_1");
+  await first.close();
+
+  // Second process: nothing is in memory, and the request carries no header. The
+  // recovery has to find the sidecar on disk by principal, model and call set.
+  const second = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => second.close());
+
+  const turn2 = await postCompletion(second.url, {
+    model: "assistant",
+    tools: TOOLS,
+    messages: [
+      USER,
+      { role: "assistant", content: null, tool_calls: [call] },
+      { role: "tool", tool_call_id: call?.id, content: RESULT },
+    ],
+  });
+
+  assert.equal(turn2.status, 200, JSON.stringify(turn2.body));
+  const body = turn2.body as ToolCallBody;
+  assert.equal(body.choices[0]?.finish_reason, "stop");
+  assert.equal(body.choices[0]?.message.content, "Nach dem Neustart zwölf Uhr.");
+
+  const resumed = upstream.seen[1]!;
+  const assistant = resumed.find((message) => message.role === "assistant");
+  const block = assistant?.role === "assistant"
+    ? assistant.content.find((entry) => entry.type === "toolCall")
+    : undefined;
+  assert.equal(block?.type === "toolCall" ? block.thoughtSignature : undefined, "sig-recovered");
+
+  const results = resumed.filter((message) => message.role === "toolResult");
+  assert.deepEqual(
+    results.map((message) => (message.role === "toolResult" ? [message.toolCallId, message.isError] : [])),
+    [["call_recovered_1", false]],
+    "the recovered conversation kept its native history",
+  );
+});
+
+test("recovery never crosses a principal or a logical model", async (t) => {
+  const storeDir = tempStore();
+  const upstream = createFauxUpstream([
+    () => fauxAssistantMessage(fauxToolCall("device_time", {}, { id: "call_scope_1" }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("sollte nicht passieren"),
+  ]);
+  const first = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  const turn1 = await postCompletion(first.url, { model: "assistant", tools: TOOLS, messages: [USER] });
+  const call = (turn1.body as ToolCallBody).choices[0]?.message.tool_calls?.[0];
+  assert.equal(turn1.status, 200);
+  await first.close();
+
+  const second = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => second.close());
+
+  const resume = {
+    model: "assistant",
+    tools: TOOLS,
+    messages: [
+      USER,
+      { role: "assistant", content: null, tool_calls: [call] },
+      { role: "tool", tool_call_id: call?.id, content: RESULT },
+    ],
+  };
+
+  // Another principal with the same call id: no match, and no hint about why.
+  const otherPrincipal = await postCompletion(second.url, resume, {}, BETA.credential);
+  assert.equal(otherPrincipal.status, 409, JSON.stringify(otherPrincipal.body));
+  assert.equal(otherPrincipal.body.error.code, "tool_result_mismatch");
+
+  // Another logical model of the same principal: same refusal.
+  const otherModel = await postCompletion(second.url, { ...resume, model: "reviewer" }, {}, BETA.credential);
+  assert.equal(otherModel.status, 409, JSON.stringify(otherModel.body));
+  assert.equal(otherModel.body.error.code, "tool_result_mismatch");
+
+  assert.equal(upstream.callCount, 1, "no rejected request reached the provider");
+});
+
+test("two recovered conversations waiting for the same call are ambiguous, not guessed", async (t) => {
+  const storeDir = tempStore();
+  const upstream = createFauxUpstream([
+    () => fauxAssistantMessage(fauxToolCall("device_time", {}, { id: "call_dup_1" }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage(fauxToolCall("device_time", {}, { id: "call_dup_1" }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("sollte nicht passieren"),
+  ]);
+  const first = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  for (const branch of ["conv-dup-a", "conv-dup-b"]) {
+    const turn = await postCompletion(
+      first.url,
+      { model: "assistant", tools: TOOLS, messages: [USER] },
+      { "x-agent-conversation-id": branch },
+    );
+    assert.equal(turn.status, 200, JSON.stringify(turn.body));
+  }
+  await first.close();
+
+  const second = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => second.close());
+
+  const ambiguous = await postCompletion(second.url, {
+    model: "assistant",
+    tools: TOOLS,
+    messages: [
+      USER,
+      { role: "assistant", content: null, tool_calls: [{ id: "call_dup_1", type: "function", function: { name: "device_time", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call_dup_1", content: RESULT },
+    ],
+  });
+  assert.equal(ambiguous.status, 409, JSON.stringify(ambiguous.body));
+  assert.equal(ambiguous.body.error.code, "ambiguous_tool_result");
+
+  // An unknown call id is a mismatch, not an ambiguity.
+  const unknown = await postCompletion(second.url, {
+    model: "assistant",
+    tools: TOOLS,
+    messages: [
+      USER,
+      { role: "assistant", content: null, tool_calls: [{ id: "call_never_issued", type: "function", function: { name: "device_time", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call_never_issued", content: RESULT },
+    ],
+  });
+  assert.equal(unknown.status, 409, JSON.stringify(unknown.body));
+  assert.equal(unknown.body.error.code, "tool_result_mismatch");
+});
+
+test("an idempotent replay of a resumed turn does not run the recovery twice", async (t) => {
+  const storeDir = tempStore();
+  const upstream = createFauxUpstream([
+    () => fauxAssistantMessage(fauxToolCall("device_time", {}, { id: "call_replay_1" }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("Einmal ausgeführt."),
+  ]);
+  const first = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  const turn1 = await postCompletion(first.url, { model: "assistant", tools: TOOLS, messages: [USER] });
+  const call = (turn1.body as ToolCallBody).choices[0]?.message.tool_calls?.[0];
+  await first.close();
+
+  const second = await startGateway({
+    runtime: createPiRuntime({
+      storeDir,
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => second.close());
+
+  const body = {
+    model: "assistant",
+    tools: TOOLS,
+    messages: [
+      USER,
+      { role: "assistant", content: null, tool_calls: [call] },
+      { role: "tool", tool_call_id: call?.id, content: RESULT },
+    ],
+  };
+
+  const resumed = await postCompletion(second.url, body, { "idempotency-key": "replay-after-restart" });
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.equal((resumed.body as ToolCallBody).choices[0]?.message.content, "Einmal ausgeführt.");
+  assert.equal(upstream.callCount, 2);
+
+  const replay = await postCompletion(second.url, body, { "idempotency-key": "replay-after-restart" });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, resumed.body, "the replay returns the recorded response");
+  assert.equal(upstream.callCount, 2, "a replay never re-runs the turn or the recovery");
 });

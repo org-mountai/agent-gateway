@@ -60,6 +60,10 @@ never runs on the server.
 | step budget caps provider requests | `tests/pi-adapter.test.ts` |
 | tool choice without a neutral meaning is refused before the runtime | `tests/validation.test.ts`, `tests/pi-http.test.ts` |
 | provider composition is explicit and performs no network call | `tests/pi-provider.test.ts` |
+| text content parts concatenated in order for every role, non-text parts refused | `tests/validation.test.ts` |
+| a suspended call resumes after a rebuilt gateway **without** a conversation header | `tests/pi-http.test.ts` |
+| recovery never crosses principal or logical model; ambiguity and unknown ids refused | `tests/pi-http.test.ts` |
+| an idempotent replay of a recovered turn does not run the recovery twice | `tests/pi-http.test.ts` |
 
 The fake upstream is Pi's own `fauxProvider`, so these run through the real agent
 loop, the real tool hooks and the real provider stream function. Only the model
@@ -130,14 +134,18 @@ virtual key; Bifrost reached the gateway with its own service credential.
 Covered: model discovery as the provider-qualified logical model, non-streaming
 JSON, streamed text with one terminating `[DONE]` and usage, and one real device
 tool call whose result resumed the conversation **without** a conversation header.
+A separate GUI check reopening a conversation after a client restart also
+succeeded; it is recorded without a route claim, because the two were not measured
+together.
 Bifrost's rebuilt response shape (`extra_fields` and friends) was harmless for this
 client, a token-based rate limit returned a real `429`, and `reasoning_effort`
 stayed inert as documented in the [API contract](api-contract.md#reasoning-effort).
 
-Not covered: reopening a conversation, cancellation and reconnect through the
-proxy; `model_retrieve`; error mapping and retries; reasoning aliases against an
-upstream that emits reasoning; cost. The Bifrost version was not recorded, so
-these results belong to an unnamed build. Details:
+Not covered: cancellation and reconnect, both of which need re-testing after the
+content-part parsing fix and the restart recovery in the evidence table;
+`model_retrieve`; error mapping and retries; reasoning aliases against an upstream
+that emits reasoning; cost. The Bifrost version was not recorded, so these results
+belong to an unnamed build. Details:
 [the Bifrost notes](integrations/bifrost.md).
 
 ## Real-client safety rehearsal

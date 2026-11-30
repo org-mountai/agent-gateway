@@ -285,3 +285,113 @@ test("a reasoning effort outside the supported levels is refused, not ignored", 
 
   assert.equal(runtime.observations.runs.length, 0);
 });
+
+/**
+ * Open Minis sends `content` as an array of `{type: "text"}` parts whenever one
+ * message carries more than one text piece — most often the reminder or
+ * compaction text that shares a message with tool results after an abort. The
+ * parts are pure text, so they are concatenated in order; any other part type
+ * stays refused, because this model path is text-only.
+ */
+test("text content parts are concatenated in order for every role", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const first = await postCompletion(server.url, {
+    model: "assistant",
+    messages: [
+      { role: "system", content: [{ type: "text", text: "Sei " }, { type: "text", text: "knapp." }] },
+      { role: "developer", content: [{ type: "text", text: "Antworte " }, { type: "text", text: "deutsch." }] },
+      {
+        role: "user",
+        content: [
+          // A metadata key is ignored: the part is still plain text, and the
+          // gateway must not turn a cache hint into a model instruction.
+          { type: "text", text: "Hallo ", cache_control: { type: "ephemeral" } },
+          { type: "text", text: "Welt" },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "Hi" }, { type: "text", text: "!" }] },
+    ],
+  });
+
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const messages = runtime.observations.runs[0]?.messages;
+  assert.deepEqual(
+    messages?.map((message) => [message.role, message.content]),
+    [
+      ["system", "Sei knapp."],
+      ["developer", "Antworte deutsch."],
+      ["user", "Hallo Welt"],
+      ["assistant", "Hi!"],
+    ],
+  );
+
+  // The same shape on a tool result: an abort leaves several text pieces behind.
+  const toolCallTurn = await postCompletion(server.url, {
+    model: "assistant",
+    tools: [{ type: "function", function: { name: "device_time", parameters: { type: "object" } } }],
+    messages: [{ role: "user", content: "tool:device_time" }],
+  });
+  const call = (toolCallTurn.body as { choices: { message: { tool_calls?: { id: string }[] } }[] })
+    .choices[0]?.message.tool_calls?.[0];
+  assert.equal(toolCallTurn.status, 200);
+  assert.ok(call);
+
+  const resumed = await postCompletion(server.url, {
+    model: "assistant",
+    messages: [
+      { role: "user", content: "tool:device_time" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: call.id, type: "function", function: { name: "device_time", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: call.id, content: [{ type: "text", text: "12:0" }, { type: "text", text: "0" }] },
+    ],
+  });
+
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  const resumedMessages = runtime.observations.runs.at(-1)?.messages;
+  const toolMessage = resumedMessages?.find((message) => message.role === "tool");
+  assert.equal(toolMessage?.role === "tool" ? toolMessage.content : undefined, "12:00");
+});
+
+test("a non-text content part stays refused, and so does a broken part shape", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const nonText = ["image_url", "input_audio", "file", "image"];
+  for (const type of nonText) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      messages: [{ role: "user", content: [{ type, [type]: {} }] }],
+    });
+
+    assert.equal(result.status, 400, `part type ${type} must be refused`);
+    assert.equal(result.body.error.code, "unsupported_parameter");
+    assert.equal(result.body.error.param, "messages[0].content");
+  }
+
+  const broken: unknown[] = [
+    [],
+    [{}],
+    [{ type: "text" }],
+    [{ type: "text", text: 42 }],
+    [{ type: "text", text: null }],
+    ["reiner String"],
+    [null],
+  ];
+  for (const content of broken) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      messages: [{ role: "user", content }],
+    });
+
+    assert.equal(result.status, 400, `content ${JSON.stringify(content)} must be refused`);
+    assert.equal(result.body.error.code, "invalid_request");
+    assert.equal(result.body.error.param, "messages[0].content");
+  }
+
+  assert.equal(runtime.observations.runs.length, 0);
+});

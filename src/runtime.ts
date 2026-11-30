@@ -27,10 +27,23 @@ export type RuntimeMessage =
   | { role: "assistant"; content: string; toolCalls: ClientToolCall[] }
   | { role: "tool"; toolCallId: string; content: string };
 
+/** What identifies one conversation from the client's side. */
+export interface ConversationScope {
+  principalId: string;
+  modelId: string;
+  clientConversationId: string;
+}
+
 export interface ConversationStart {
   /** Gateway-scoped identity: already namespaced by principal and logical model. */
   conversationId: string;
   model: string;
+  /**
+   * The scope that identity stands for. A runtime that persists routing metadata
+   * records it, so a restarted gateway can tell whose conversation a stored
+   * pending call belongs to instead of inferring it from a path or a call id.
+   */
+  scope?: ConversationScope;
 }
 
 export interface ConversationReference {
@@ -111,4 +124,18 @@ export interface RuntimeConversation {
 export interface AgentRuntime {
   startConversation(input: ConversationStart): Promise<RuntimeConversation>;
   resumeConversation(reference: ConversationReference): Promise<RuntimeConversation>;
+  /**
+   * Optional: conversations of this scope that are still waiting for exactly
+   * these client tool calls, found in whatever the runtime persisted.
+   *
+   * This is what lets a restarted gateway answer a tool result from a client
+   * that sends no conversation header. The runtime only *locates*; the core
+   * still decides what zero or several matches mean, and only after
+   * authentication established the scope. A returned id is therefore a locator
+   * inside the caller's own namespace, never a credential.
+   */
+  pendingConversations?(
+    scope: { principalId: string; modelId: string },
+    toolCallIds: readonly string[],
+  ): Promise<string[]>;
 }

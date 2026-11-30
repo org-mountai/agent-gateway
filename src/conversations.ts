@@ -1,5 +1,5 @@
 import { conflict } from "./errors.ts";
-import type { AgentRuntime, ClientToolCall, RuntimeConversation } from "./runtime.ts";
+import type { AgentRuntime, ClientToolCall, ConversationScope, RuntimeConversation } from "./runtime.ts";
 
 /**
  * Unambiguous conversation key. Each part is percent-encoded so a client id can
@@ -9,12 +9,7 @@ export function conversationKey(principalId: string, modelId: string, clientConv
   return [principalId, modelId, clientConversationId].map(encodeURIComponent).join(":");
 }
 
-/** What identifies one conversation from the client's side. */
-export interface ConversationScope {
-  principalId: string;
-  modelId: string;
-  clientConversationId: string;
-}
+export type { ConversationScope } from "./runtime.ts";
 
 /** One runtime conversation plus the client work it is currently waiting for. */
 export interface ConversationEntry {
@@ -87,7 +82,7 @@ export class ConversationStore {
     if (inProgress) return inProgress;
 
     const started = this.#runtime
-      .startConversation({ conversationId: key, model: scope.modelId })
+      .startConversation({ conversationId: key, model: scope.modelId, scope })
       .then((conversation) => {
         const entry: ConversationEntry = { scope, conversation, pendingToolCalls: [] };
         this.#entries.set(key, entry);
@@ -130,6 +125,35 @@ export class ConversationStore {
       matches.push(entry);
     }
     return matches;
+  }
+
+  /**
+   * The client conversation ids of one scope that wait for exactly these calls,
+   * in memory **and** in whatever the runtime persisted.
+   *
+   * Both sources are consulted every time: a conversation that survived a
+   * restart is not in memory, and a second one could be, so a memory-only answer
+   * could hide a real ambiguity. Matches are deduplicated by conversation id, so
+   * the same conversation found twice still counts once. The caller keeps the
+   * decision — zero, one or several — and therefore the error codes.
+   */
+  async resolveWaiting(
+    scope: { principalId: string; modelId: string },
+    toolCallIds: readonly string[],
+  ): Promise<string[]> {
+    if (toolCallIds.length === 0) return [];
+
+    const found = new Set(
+      this.waitingFor(scope, toolCallIds).map((entry) => entry.scope.clientConversationId),
+    );
+
+    if (this.#runtime.pendingConversations !== undefined) {
+      for (const conversationId of await this.#runtime.pendingConversations(scope, toolCallIds)) {
+        found.add(conversationId);
+      }
+    }
+
+    return [...found];
   }
 
   async disposeAll(): Promise<void> {

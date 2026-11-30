@@ -218,13 +218,62 @@ function parseMessages(value: unknown, limits: GatewayLimits): RuntimeMessage[] 
 
 function textContent(value: unknown, where: string): string {
   if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    throw unsupported(
-      `${where}.content uses content parts (images/audio); only plain text is supported.`,
-      `${where}.content`,
-    );
-  }
+  if (Array.isArray(value)) return textParts(value, where);
   throw invalidRequest(`${where}.content must be a string.`, `${where}.content`);
+}
+
+/**
+ * Plain-text content parts, concatenated in the order the client sent them.
+ *
+ * OpenAI's text content is allowed to arrive as `[{type: "text", text}]` instead
+ * of one string, and the first real client does send that shape: whenever one
+ * message carries more than one text piece (a reminder or compaction line sharing
+ * a message with tool results), it emits several text blocks rather than joining
+ * them. Concatenation with no separator matches what that client does itself, so
+ * the transcript the model sees is the one the client meant.
+ *
+ * Two rules keep this from becoming a back door:
+ *
+ * - Only `type: "text"` parts are accepted. Anything else — an image, audio, a
+ *   file — is refused instead of dropped, because this model path is text-only
+ *   and silently discarding an attachment would answer a question the model never
+ *   saw.
+ * - Extra keys inside a text part (`cache_control`, provider metadata) are
+ *   ignored, not interpreted: the part is plain text, and a cache hint is not an
+ *   instruction this gateway forwards or turns into prompt content.
+ */
+function textParts(parts: unknown[], where: string): string {
+  const param = `${where}.content`;
+  if (parts.length === 0) {
+    throw invalidRequest(`${where}.content must not be an empty array.`, param);
+  }
+
+  let text = "";
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    if (typeof part !== "object" || part === null || Array.isArray(part)) {
+      throw invalidRequest(`${where}.content[${index}] must be an object.`, param);
+    }
+
+    const record = part as Record<string, unknown>;
+    const type = record["type"];
+    if (typeof type !== "string" || type.length === 0) {
+      throw invalidRequest(`${where}.content[${index}].type must be a non-empty string.`, param);
+    }
+    if (type !== "text") {
+      throw unsupported(
+        `Content parts of type "${String(type)}" are not supported; this gateway accepts text parts only.`,
+        param,
+      );
+    }
+
+    const partText = record["text"];
+    if (typeof partText !== "string") {
+      throw invalidRequest(`${where}.content[${index}].text must be a string.`, param);
+    }
+    text += partText;
+  }
+  return text;
 }
 
 function parseAssistantToolCalls(value: unknown, where: string): ClientToolCall[] {

@@ -11,7 +11,7 @@
  * runs, and the turn ends with the call in hand.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Agent, type AgentTool, type AgentMessage, type StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message, Model, SimpleStreamOptions, ToolCall, ToolChoice } from "@earendil-works/pi-ai";
@@ -30,6 +30,7 @@ import type {
   ClientToolCall,
   ClientToolDefinition,
   ConversationReference,
+  ConversationScope,
   ConversationStart,
   RuntimeConversation,
   RuntimeEvent,
@@ -88,7 +89,14 @@ interface ResolvedCompaction {
   reserveTokens: number;
   keepRecentTokens: number;
 }
-const SIDECAR_VERSION = 1;
+/**
+ * Routing-metadata version. Version 2 adds the scope a conversation belongs to,
+ * which is what makes a stored pending call attributable after a restart.
+ * Version 1 stays readable for conversations opened by explicit id; it is simply
+ * invisible to the restart recovery, because it cannot prove whose call it is.
+ */
+const SIDECAR_VERSION = 2;
+const LEGACY_SIDECAR_VERSION = 1;
 const CLIENT_TOOL_REASON = "client-owned tool forwarded to the caller";
 
 /** Pi's token counters, i.e. the subset of `AssistantMessage["usage"]` this mapping needs. */
@@ -295,7 +303,9 @@ interface PendingToolCall {
  * conversation and which calls are open. It never stores transcript content.
  */
 interface ConversationSidecar {
-  version: typeof SIDECAR_VERSION;
+  version: typeof SIDECAR_VERSION | typeof LEGACY_SIDECAR_VERSION;
+  /** Absent for version 1 and for a runtime driven without a gateway scope. */
+  scope?: ConversationScope;
   sessionFile?: string;
   pendingToolCalls: PendingToolCall[];
 }
@@ -305,6 +315,8 @@ interface ConversationState {
   readonly sessionDir: string;
   readonly workspaceDir: string;
   sidecar: ConversationSidecar;
+  /** Only a conversation started by the gateway knows its scope. */
+  scope?: ConversationScope;
   manager?: SessionManager;
 }
 
@@ -318,17 +330,32 @@ function conversationPaths(storeDir: string, conversationId: string) {
   };
 }
 
+function readScope(value: unknown): ConversationScope | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const { principalId, modelId, clientConversationId } = record;
+  if (typeof principalId !== "string" || principalId.length === 0) return undefined;
+  if (typeof modelId !== "string" || modelId.length === 0) return undefined;
+  if (typeof clientConversationId !== "string" || clientConversationId.length === 0) return undefined;
+  return { principalId, modelId, clientConversationId };
+}
+
 function readSidecar(path: string): ConversationSidecar | undefined {
   if (!existsSync(path)) return undefined;
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const record = parsed as Record<string, unknown>;
-    if (record["version"] !== SIDECAR_VERSION) return undefined;
+    const version = record["version"];
+    if (version !== SIDECAR_VERSION && version !== LEGACY_SIDECAR_VERSION) return undefined;
     const pending = Array.isArray(record["pendingToolCalls"]) ? record["pendingToolCalls"] : [];
     const sessionFile = typeof record["sessionFile"] === "string" ? record["sessionFile"] : undefined;
+    // A missing or malformed scope is not corruption: the file stays usable by an
+    // explicit conversation id, it only cannot be attributed during recovery.
+    const scope = readScope(record["scope"]);
     return {
-      version: SIDECAR_VERSION,
+      version,
+      ...(scope === undefined ? {} : { scope }),
       ...(sessionFile === undefined ? {} : { sessionFile }),
       pendingToolCalls: pending.flatMap((entry): PendingToolCall[] => {
         if (typeof entry !== "object" || entry === null) return [];
@@ -343,10 +370,21 @@ function readSidecar(path: string): ConversationSidecar | undefined {
   }
 }
 
-function loadConversationState(storeDir: string, conversationId: string): ConversationState {
+function loadConversationState(
+  storeDir: string,
+  conversationId: string,
+  scope?: ConversationScope,
+): ConversationState {
   const paths = conversationPaths(storeDir, conversationId);
-  const sidecar = readSidecar(paths.sidecarPath) ?? { version: SIDECAR_VERSION, pendingToolCalls: [] };
-  return { ...paths, sidecar };
+  const sidecar: ConversationSidecar = readSidecar(paths.sidecarPath) ?? {
+    version: SIDECAR_VERSION,
+    pendingToolCalls: [],
+  };
+  // A re-opened conversation keeps the scope it was stored with; a fresh one gets
+  // the scope the core handed in. Two identifiers and the client id are recorded,
+  // never transcript content.
+  const effective = scope ?? sidecar.scope;
+  return { ...paths, sidecar, ...(effective === undefined ? {} : { scope: effective }) };
 }
 
 function openSession(state: ConversationState): SessionManager {
@@ -366,6 +404,8 @@ function openSession(state: ConversationState): SessionManager {
 function persistSidecar(state: ConversationState): void {
   const file = state.manager?.getSessionFile();
   if (file !== undefined) state.sidecar.sessionFile = file;
+  state.sidecar.version = SIDECAR_VERSION;
+  if (state.scope !== undefined) state.sidecar.scope = state.scope;
   mkdirSync(dirname(state.sidecarPath), { recursive: true });
   const temporary = `${state.sidecarPath}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(state.sidecar, null, 2)}\n`);
@@ -476,11 +516,11 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
 
   const conversations = new Map<string, RuntimeConversation>();
 
-  function conversationFor(reference: ConversationReference): RuntimeConversation {
+  function conversationFor(reference: ConversationReference & { scope?: ConversationScope }): RuntimeConversation {
     const existing = conversations.get(reference.conversationId);
     if (existing) return existing;
 
-    const state = loadConversationState(options.storeDir, reference.conversationId);
+    const state = loadConversationState(options.storeDir, reference.conversationId, reference.scope);
 
     const created: RuntimeConversation = {
       reference,
@@ -879,9 +919,62 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
     persistSidecar(state);
   }
 
+  /**
+   * Conversations of one scope that still wait for exactly these client calls.
+   *
+   * The store already holds everything this needs: each conversation's sidecar
+   * names its scope and its open calls, so no second index and no new store is
+   * introduced. Two rules keep it safe:
+   *
+   * - the scope is compared before any call id is looked at, so a stored
+   *   conversation of another principal or another logical model is never even a
+   *   candidate for a match;
+   * - the open call set must be identical, not overlapping, and a conversation
+   *   whose native session file is gone is skipped, because resuming it would
+   *   rebuild a history that no longer exists.
+   *
+   * Only conversation ids are returned. Deciding what zero or several matches
+   * mean stays in the core, which is also where the error codes live.
+   */
+  function pendingConversations(
+    scope: { principalId: string; modelId: string },
+    toolCallIds: readonly string[],
+  ): string[] {
+    if (toolCallIds.length === 0) return [];
+    const wanted = [...toolCallIds].sort();
+    const root = join(options.storeDir, "conversations");
+
+    let entries: string[];
+    try {
+      entries = readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+
+    const matches: string[] = [];
+    for (const name of entries) {
+      const sidecar = readSidecar(join(root, name, "conversation.json"));
+      if (sidecar?.scope === undefined) continue;
+      if (sidecar.scope.principalId !== scope.principalId) continue;
+      if (sidecar.scope.modelId !== scope.modelId) continue;
+      if (sidecar.sessionFile === undefined || !existsSync(sidecar.sessionFile)) continue;
+
+      const pending = sidecar.pendingToolCalls.map((call) => call.id).sort();
+      if (pending.length !== wanted.length) continue;
+      if (pending.some((id, index) => id !== wanted[index])) continue;
+      matches.push(sidecar.scope.clientConversationId);
+    }
+    return matches;
+  }
+
   return {
+    async pendingConversations(scope, toolCallIds) {
+      return pendingConversations(scope, toolCallIds);
+    },
     async startConversation(input: ConversationStart): Promise<RuntimeConversation> {
-      return conversationFor({ conversationId: input.conversationId });
+      return conversationFor({ conversationId: input.conversationId, scope: input.scope });
     },
     async resumeConversation(reference: ConversationReference): Promise<RuntimeConversation> {
       return conversationFor(reference);

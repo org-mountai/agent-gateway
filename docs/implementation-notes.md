@@ -297,9 +297,11 @@ green on its first run. It is regression protection, not a red→green cycle.
    time over SHA-256 digests. Headers never claim a principal. An unavailable
    model and an unknown model are both `404 model_not_found`; existence is not
    leaked.
-4. **Strict field allowlist.** Unknown request fields (`n`, `logprobs`, …) and
-   content parts (images/audio) are rejected with `unsupported_parameter` instead
-   of being silently ignored.
+4. **Strict field allowlist.** Unknown request fields (`n`, `logprobs`, …) are
+   rejected with `unsupported_parameter` instead of being silently ignored, and so
+   is every non-text content part. Text parts are the one exception, because a
+   real client sends them for ordinary text: they are joined in order, never
+   dropped and never interpreted.
 5. **Errors are classes, not text.** `authentication_error`,
    `invalid_request_error`, `not_found_error`, `conflict_error`,
    `rate_limit_error`, `server_error`, each with a stable `code`. Stack traces,
@@ -376,6 +378,17 @@ green on its first run. It is regression protection, not a red→green cycle.
 - Reasoning is emitted only as `reasoning_content` (SSE delta and message field).
   `reasoning` and `reasoning_details` are never emitted, because some clients
   render duplicates.
+- `content` may be a string or an array of **text** content parts for every role;
+  parts are concatenated in the order sent with no separator, which is what the
+  client does itself. This is not a general content-parts implementation: any part
+  whose `type` is not `text` is `400 unsupported_parameter`, and a malformed part
+  (empty array, non-object, missing `type`, non-string `text`) is `400
+  invalid_request`, both with param `messages[n].content`. Extra keys inside a text
+  part (`cache_control`) are ignored rather than interpreted — a cache hint is not
+  an instruction, and the gateway forwards neither. Open Minis sends this shape
+  whenever one message carries more than one text piece, most often the reminder
+  or compaction line that shares a message with tool results after an abort (see
+  [the Open Minis notes](integrations/open-minis.md#content-parts-after-an-abort)).
 - `max_tokens`/`max_completion_tokens`, `temperature` and `tool_choice`
   (`auto`/`none`) are validated and forwarded to the runtime; `metadata` and
   `user` are still validated and not forwarded. Phase 1 had no model, so the fake
@@ -415,7 +428,13 @@ green on its first run. It is regression protection, not a red→green cycle.
 - No price table. Usage is reported, cost is unknown, and no cost claim is made.
 - No multi-process coordination: conversation leases and idempotency records are
   per process, and two processes on one conversation key would corrupt the native
-  session.
+  session. A *sequential* restart is different and is supported: the Pi sidecar
+  names its scope and its open calls, so a header-less tool result after a restart
+  can be matched to exactly one conversation. The scan reads one directory and one
+  small JSON file per conversation, so its cost is proportional to `storeDir`,
+  which retention already owns. Sidecars written before the scope field existed
+  stay usable by explicit conversation id and are deliberately invisible to that
+  recovery — they cannot prove whose call they hold.
 - No retention policy: `storeDir` growth and deletion are deployment duties.
 - No Minis or other client configuration, no Responses/Anthropic/Gemini
   client protocol, no image or audio input.
@@ -425,7 +444,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 94 contract tests, node:test
+npm test                # 100 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start

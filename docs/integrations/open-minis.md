@@ -128,6 +128,45 @@ logical model id the gateway exposes. A bare logical model name may select a
 different provider, so the entry-qualified spec is the safe choice when a
 conversation must be pinned to this gateway.
 
+## Content parts after an abort
+
+Measured 2026-11-30 from the GUI and from the client's source
+(`src/ios/Providers/OpenAI/OpenAIAgentProvider.swift`, read on 2026-11-30; no
+device access). Aborting a chat and then sending a follow-up prompt produced
+
+```text
+400 messages[6].content uses content parts (images/audio); only plain text is supported.
+```
+
+with no image anywhere in the conversation. The cause is in the client, and the
+gateway was the one refusing a legitimate text shape:
+
+- `content` is sent as an **array** as soon as one message carries more than one
+  part, and one part is enough to trigger it — no attachment required. The
+  `convertMessagesChatCompletions` builder joins a single text part into a string
+  and otherwise emits `[{"type":"text","text":…}, {…}]`, in message order.
+- The comment at that site names the trigger: text that shares a message with tool
+  results (a compaction summary after the anchor, a reminder) used to be dropped
+  from the request. It is now sent as a `user` message with several text blocks —
+  which is exactly the state an aborted turn leaves behind.
+- `tool` results and `assistant` messages with `tool_calls` carry a plain string;
+  image parts appear only as `{"type":"image_url"}` and only when the selected
+  model declares image input.
+
+The gateway now joins text parts in order and still refuses every non-text part.
+Image input is not enabled by this and must not be inferred from it.
+
+## Restart and reconnect
+
+Second measured case, same day: the client (or the gateway) restarted between the
+tool call and its result, and the follow-up answered
+`409 … no pending`. Nothing was wrong with the conversation — the gateway's
+fallback only searched process memory. The Pi adapter now records the conversation's
+scope in its routing metadata, so the same header-less result is matched to exactly
+one conversation after a restart; the scope still comes first, and an ambiguous or
+unknown call set stays `409`. Reopening a conversation after restarting the client
+already worked before that change.
+
 ## Reasoning effort
 
 Measured against the client's own source (`OpenMinis/OpenMinis`, read 2026-11-30;

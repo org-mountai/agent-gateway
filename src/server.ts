@@ -185,7 +185,7 @@ async function handleCompletion(
   try {
     // Resolved inside the guarded block: a replay never reaches this, and a
     // refusal here must release the idempotency key like any other failure.
-    const conversationId = resolveConversationId({
+    const conversationId = await resolveConversationId({
       runtime,
       principal,
       model,
@@ -236,18 +236,21 @@ interface CompletionInput {
  * credential was checked before this function ran, and no candidate from another
  * principal or model is ever inspected.
  */
-function resolveConversationId(input: {
+async function resolveConversationId(input: {
   runtime: Runtime;
   principal: Principal;
   model: LogicalModelConfig;
   requested: string | undefined;
   toolCallIds: string[];
-}): string {
+}): Promise<string> {
   const { runtime, principal, model, requested, toolCallIds } = input;
   if (requested !== undefined) return requested;
   if (toolCallIds.length === 0) return newConversationId();
 
-  const matched = runtime.conversations.waitingFor(
+  // Memory first, then whatever the runtime persisted: a conversation that
+  // survived a restart is not in the map, and the client that answers its call
+  // sends no conversation header.
+  const matched = await runtime.conversations.resolveWaiting(
     { principalId: principal.id, modelId: model.id },
     toolCallIds,
   );
@@ -264,7 +267,7 @@ function resolveConversationId(input: {
     // must not leave a new native session behind.
     throw toolResultMismatch("The request carries tool results but no client tool call is pending.");
   }
-  return only.scope.clientConversationId;
+  return only;
 }
 
 async function runCompletion(input: CompletionInput): Promise<void> {
