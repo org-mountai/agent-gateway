@@ -7,7 +7,7 @@ the GUI cases — reopening a conversation, cancellation with repeated aborts, a
 reconnect — are green on both routes. Only reasoning aliases against an upstream
 that actually emits reasoning remain unexercised. The phase-5 slice (prompt file,
 read-only knowledge root, per-turn result budget, reserved tool names) is covered
-by layer 2 only: 141 contract tests, no real checkout and no deployment.
+by layer 2 only: 157 contract tests, no real checkout and no deployment.
 
 ## Layers
 
@@ -71,6 +71,11 @@ never runs on the server.
 | a client tool colliding with a reserved server tool name is a `400 tool_name_conflict` before the runtime runs | `tests/tool-collision.test.ts` |
 | the prompt is exactly one source: file or inline, capped, empty/unreadable/oversized refused by variable name | `tests/composition.test.ts` |
 | vault allowlist: traversal, absolute path, symlink escape, segment-prefix sibling, nested entries, binary and oversized files | `tests/vault-tools.test.ts` |
+| vault deny list: denied file, denied directory and its descendants, deny wins over a nested allow entry, segment matching, absent list changes nothing | `tests/vault-tools.test.ts` |
+| a deny entry is not bypassable: alias to a denied file, alias to a denied directory, allow root symlinked onto a denied tree | `tests/vault-tools.test.ts` |
+| search prunes a denied subtree before the walk (no scan budget spent), skips denied files, drops a denied scope, and reports no file twice | `tests/vault-tools.test.ts` |
+| the deny list is fail-closed: missing, absolute, escaping or outside-the-root entry stops startup without naming a path | `tests/vault-tools.test.ts`, `tests/composition.test.ts` |
+| the deny list is optional, parsed from its variable, and actually reaches the adapter | `tests/composition.test.ts` |
 | vault search is deterministic, literal and bounded, and reports why it stopped | `tests/vault-tools.test.ts` |
 | search matches case-insensitively across scripts and does not fold `ß` into `ss` | `tests/vault-tools.test.ts` |
 | a single allowlisted file scope keeps the binary and unreadable skip, neutral | `tests/vault-tools.test.ts` |

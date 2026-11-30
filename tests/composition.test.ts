@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -319,6 +319,70 @@ test("the default server tool budget is 64 KiB and can only be lowered explicitl
     (error: unknown) => error instanceof Error && error.message.includes(VAULT_ENV.serverToolBudgetBytes),
   );
   assert.doesNotThrow(() => composeGateway(vaultEnv({ [VAULT_ENV.serverToolBudgetBytes]: "4096" })));
+});
+
+test("the deny list is optional and validated by variable name, never by path", () => {
+  const root = vaultEnv()[VAULT_ENV.root]!;
+  // Absent changes nothing: the previous composition is byte for byte the same.
+  assert.equal(VAULT_ENV.deny, "AGENT_GATEWAY_VAULT_DENY");
+  assert.doesNotThrow(() => composeGateway(vaultEnv()));
+  assert.doesNotThrow(() => composeGateway(vaultEnv({ [VAULT_ENV.deny]: "notes/b.md" })));
+  assert.doesNotThrow(() => composeGateway(vaultEnv({ [VAULT_ENV.deny]: " , notes/b.md , " })));
+  assert.deepEqual(
+    composeGateway(vaultEnv({ [VAULT_ENV.deny]: "notes/b.md" })).config.serverToolNames,
+    ["vault_read", "vault_search"],
+    "a deny list does not add or remove a tool",
+  );
+
+  // Composition-level mistakes are named as such.
+  for (const [label, env] of [
+    ["deny without root", piEnv({ [VAULT_ENV.deny]: "notes" })],
+    ["empty deny list", vaultEnv({ [VAULT_ENV.deny]: " , , " })],
+  ] as [string, Record<string, string | undefined>][]) {
+    assert.throws(
+      () => composeGateway(env),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, new RegExp(VAULT_ENV.deny), `${label} names the variable`);
+        assert.equal(error.message.includes(root), false, `no path in the error for ${label}`);
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Path-level mistakes are refused by the adapter, generically: the entry is not
+  // echoed, so a startup error cannot leak what the deny list protects.
+  for (const [label, entry] of [
+    ["deny outside the root", "../etc"],
+    ["deny that does not exist", "missing"],
+    ["absolute deny entry", "/etc"],
+  ] as [string, string][]) {
+    assert.throws(
+      () => composeGateway(vaultEnv({ [VAULT_ENV.deny]: entry })),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /deny entry/i, `${label} is reported as a deny entry`);
+        assert.equal(error.message.includes(root), false, `no path in the error for ${label}`);
+        assert.equal(error.message.includes(entry), false, `${label} does not echo the entry`);
+        return true;
+      },
+      label,
+    );
+  }
+});
+
+test("the deny list reaches the adapter, not only the configuration parser", () => {
+  // Structural, not behavioural: composeGateway builds its runtime internally, so
+  // the wiring is not reachable through the public API. The one failure mode a
+  // parser bug must not have is validating a deny list and then dropping it.
+  const source = readFileSync(new URL("../src/composition.ts", import.meta.url), "utf8");
+  const call = /createVaultTools\(\{([^}]*)\}\)/.exec(source);
+  assert.ok(call, "the adapter is created in exactly one place");
+  const options = call[1]!;
+  assert.match(options, /root:\s*vault\.root/);
+  assert.match(options, /allow:\s*vault\.allow/);
+  assert.match(options, /deny:\s*vault\.deny/);
 });
 
 /* ------------------------------------------------------------------------- *

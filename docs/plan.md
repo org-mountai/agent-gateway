@@ -199,6 +199,13 @@ no host access and no client configuration were touched:
   `AGENT_GATEWAY_VAULT_ALLOW` compose `vault_read` and `vault_search` from
   `src/adapters/vault.ts`. Allowlist by `realpath`, no write and no shell imports,
   literal case-insensitive search, bounded by files, hits, time and bytes.
+- **Deny list inside the allowlist.** `AGENT_GATEWAY_VAULT_DENY` is the generic
+  exclusion a whole-root allowlist needs. It is realpath-resolved at startup like
+  the allowlist, matched by path segment, wins over any allow entry, and is not
+  reachable through a symlink alias. It carries no name of its own: no host path,
+  no vault path and no secret name is written into the repository, the tests or
+  the docs. `vault_read` refuses a denied path; `vault_search` prunes the subtree
+  before walking it.
 - **Per-turn result budget.** 64 KiB by default when the vault is enabled, 32 KiB
   per read; created per turn so concurrent conversations cannot spend each other's
   allowance, with an explicit marker instead of silent loss.

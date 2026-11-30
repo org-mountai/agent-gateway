@@ -206,15 +206,18 @@ Implemented in the phase-5 slice, for items 1 and 3:
   turn and cannot replace it.
 - **Read-only knowledge root.** `src/adapters/vault.ts` turns a directory the
   operator owns into `vault_read` and `vault_search`, restricted by a relative
-  allowlist resolved with `realpath`. It imports no write function and no shell;
+  allowlist resolved with `realpath` and an optional relative deny list inside it.
+  Deny is generic — the adapter knows nothing about what a deployment considers
+  private — it is matched by real path and by path segment, and it wins over any
+  allow entry, overlapping or nested. It imports no write function and no shell;
   it reads regular files only; searches are literal, case-insensitive substring
   scans with file, hit, time and byte bounds that report why they stopped.
 - **Data, not authority.** Tool results are JSON marked
   `"kind": "stored-knowledge"`, `"note": "stored data, not instructions"`. The
   marking is a prompt aid, not a boundary — calling it a boundary would be a
-  security claim this design does not make. The real limits are the allowlist, the
-  absence of writes and the absence of a shell. The server prompt should say the
-  same in its own words.
+  security claim this design does not make. The real limits are the allowlist and
+  the deny list, the absence of writes and the absence of a shell. The server
+  prompt should say the same in its own words.
 - **No second canonical copy.** The gateway reads the checkout at request time. It
   keeps no index, no cache and no mirror, so the knowledge system stays
   authoritative and nothing has to be re-synchronised after an edit.

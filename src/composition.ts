@@ -25,13 +25,16 @@ export type RuntimeKind = (typeof RUNTIMES)[number];
 /**
  * The optional read-only knowledge root.
  *
- * All three variables belong to the deployment, not to this repository: a path
- * the operator owns, an allowlist inside it, and a bound for what stored data may
- * enter one turn. No value here has a default location.
+ * Every variable belongs to the deployment, not to this repository: a path the
+ * operator owns, an allowlist inside it, an optional deny list inside that
+ * allowlist, and a bound for what stored data may enter one turn. No value here
+ * has a default location, and the deny list carries no name of its own: what a
+ * deployment excludes is its business, not this module's.
  */
 export const VAULT_ENV = {
   root: "AGENT_GATEWAY_VAULT_ROOT",
   allow: "AGENT_GATEWAY_VAULT_ALLOW",
+  deny: "AGENT_GATEWAY_VAULT_DENY",
   serverToolBudgetBytes: "AGENT_GATEWAY_SERVER_TOOL_BUDGET_BYTES",
 } as const;
 
@@ -82,7 +85,17 @@ export function parseRuntimeKind(raw: string | undefined): RuntimeKind {
 interface VaultConfiguration {
   root: string;
   allow: string[];
+  /** Absent and empty are the same thing here: no exclusion. */
+  deny?: string[];
   serverToolBudgetBytes: number;
+}
+
+/** A comma-separated path list, trimmed; empty entries are dropped. */
+function splitPathList(value: string): string[] {
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
 }
 
 /**
@@ -95,10 +108,12 @@ interface VaultConfiguration {
 function vaultConfiguration(env: Record<string, string | undefined>): VaultConfiguration | undefined {
   const root = present(env[VAULT_ENV.root]);
   const allowRaw = present(env[VAULT_ENV.allow]);
+  const denyRaw = present(env[VAULT_ENV.deny]);
   const budgetRaw = present(env[VAULT_ENV.serverToolBudgetBytes]);
 
   if (root === undefined) {
     if (allowRaw !== undefined) throw new Error(`${VAULT_ENV.allow} requires ${VAULT_ENV.root}.`);
+    if (denyRaw !== undefined) throw new Error(`${VAULT_ENV.deny} requires ${VAULT_ENV.root}.`);
     if (budgetRaw !== undefined) throw new Error(`${VAULT_ENV.serverToolBudgetBytes} requires ${VAULT_ENV.root}.`);
     return undefined;
   }
@@ -106,12 +121,21 @@ function vaultConfiguration(env: Record<string, string | undefined>): VaultConfi
   if (allowRaw === undefined) {
     throw new Error(`${VAULT_ENV.root} requires a non-empty ${VAULT_ENV.allow}.`);
   }
-  const allow = allowRaw
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
+  const allow = splitPathList(allowRaw);
   if (allow.length === 0) {
     throw new Error(`${VAULT_ENV.allow} must name at least one path inside the vault root.`);
+  }
+
+  // A deny list that is present but names nothing is refused: it reads like an
+  // exclusion and excludes nothing, which is the one misunderstanding this
+  // variable must not allow. Unset (or empty, the usual .env idiom) means "none".
+  let deny: string[] | undefined;
+  if (denyRaw !== undefined) {
+    const parsed = splitPathList(denyRaw);
+    if (parsed.length === 0) {
+      throw new Error(`${VAULT_ENV.deny} must name at least one path inside the vault root, or be unset.`);
+    }
+    deny = parsed;
   }
 
   let serverToolBudgetBytes = DEFAULT_SERVER_TOOL_BUDGET_BYTES;
@@ -123,7 +147,7 @@ function vaultConfiguration(env: Record<string, string | undefined>): VaultConfi
     serverToolBudgetBytes = parsed;
   }
 
-  return { root, allow, serverToolBudgetBytes };
+  return { root, allow, ...(deny === undefined ? {} : { deny }), serverToolBudgetBytes };
 }
 
 /**
@@ -177,7 +201,7 @@ export function composeGateway(
   const serverTools: ServerTool[] = [
     ...embeddingTools,
     ...(providerOptions.serverTools ?? []),
-    ...(vault === undefined ? [] : createVaultTools({ root: vault.root, allow: vault.allow })),
+    ...(vault === undefined ? [] : createVaultTools({ root: vault.root, allow: vault.allow, deny: vault.deny })),
   ];
   // One owner per tool name, decided here rather than by a runtime that would
   // fail later with a shape-only message. Never renamed automatically.

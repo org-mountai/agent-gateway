@@ -23,8 +23,8 @@ the gateway core. A deployment supplies those through configuration and plugins.
 accepted in the real Open Minis client on both routes — directly and through
 Bifrost — including conversation continuity, cancellation and reconnect. Phase 5
 has its first code slice: a file-based server prompt, a read-only knowledge-root
-adapter (`vault_read`, `vault_search`) with a realpath-enforced allowlist, and a
-per-turn byte budget for server tool results. None of that has run against a real
+adapter (`vault_read`, `vault_search`) with a realpath-enforced allowlist and an
+optional deny list inside it, and a per-turn byte budget for server tool results. None of that has run against a real
 deployment yet. A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
 and `POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs
 the deterministic fake runtime; a real model is composed only with
@@ -64,7 +64,7 @@ model with no price, so rate limits — not budgets — are the enforced bound. 
 [the Bifrost notes](docs/integrations/bifrost.md).
 
 ```sh
-npm test             # 141 contract tests, node:test
+npm test             # 157 contract tests, node:test
 npm run typecheck
 ```
 
@@ -73,9 +73,10 @@ A real upstream is composed explicitly, never by default:
 id, base URL, credential, `storeDir` and the system prompt as options (see
 `.env.example`). The prompt is either one inline line or a file read once at
 startup — exactly one of the two. An optional read-only knowledge root adds two
-server tools (`vault_read`, `vault_search`) behind a relative allowlist and a
-per-turn byte budget for tool results; without those variables the composed
-runtime is unchanged. Composition performs no credential, settings or catalog
+server tools (`vault_read`, `vault_search`) behind a relative allowlist, an
+optional relative deny list that wins over that allowlist, and a per-turn byte
+budget for tool results; without those variables the composed runtime is
+unchanged. Composition performs no credential, settings or catalog
 discovery, never prints a value, and refuses to start if the gateway credential
 equals the upstream key. See [the architecture](docs/architecture.md),
 [the implementation plan](docs/plan.md) and
@@ -187,8 +188,8 @@ src/
                     contract and per-turn result budget
   bytes.ts          UTF-8 byte counting and code-point-safe truncation
   adapters/
-    vault.ts        read-only knowledge root as two server tools, allowlist by
-                    real path, no write and no shell capability
+    vault.ts        read-only knowledge root as two server tools, allowlist and
+                    deny list by real path, no write and no shell capability
   runtimes/
     fake.ts         deterministic runtime, the executable protocol spec
     pi.ts           Pi adapter: native session per conversation, client-tool

@@ -1,10 +1,16 @@
 /**
  * Read-only knowledge root ("vault") as two server tools.
  *
- * The deployment owns the directory and an explicit allowlist inside it. This
- * module never discovers a path, never writes and never imports a shell: it
- * opens files for reading, resolves every request through `realpath` and refuses
- * anything that leaves the allowlist — including a symlink that points outside.
+ * The deployment owns the directory, an explicit allowlist inside it and an
+ * optional deny list inside that allowlist. This module never discovers a path,
+ * never writes and never imports a shell: it opens files for reading, resolves
+ * every request through `realpath` and refuses anything that leaves the
+ * allowlist — including a symlink that points outside.
+ *
+ * The deny list is generic. It knows nothing about what a deployment considers
+ * private; it only excludes relative paths the operator names, and it wins over
+ * every allow entry, overlapping or nested. Matching is by real path and by path
+ * segment, so it cannot be reached through a symlink alias either.
  *
  * Tool results are stored data, marked as such. The marking is a prompt aid, not
  * a security boundary: the boundary is that the model can only read files inside
@@ -37,6 +43,13 @@ export interface VaultToolOptions {
    * root itself. Empty, missing or escaping entries are a startup error.
    */
   allow: readonly string[];
+  /**
+   * Paths inside the root that tools never touch, relative to it. `"."` means the
+   * root itself. Deny wins over the allowlist, also when the two overlap or nest.
+   * A missing, empty, absolute or escaping entry is a startup error; an absent or
+   * empty list changes nothing.
+   */
+  deny?: readonly string[];
   /** Bytes per read. Default: 32 KiB. */
   maxReadBytes?: number;
   /** Hits per search. Default: 20. */
@@ -64,7 +77,9 @@ interface VaultState {
   root: string;
   /** Real paths of the allowlist entries; used for read authorization. */
   entries: string[];
-  /** Entries without nested duplicates, in a stable order; used for searches. */
+  /** Real paths no request may reach, whatever the allowlist admits. */
+  denials: string[];
+  /** Entries without nested duplicates and without denied subtrees. */
   searchRoots: string[];
   caps: VaultCaps;
 }
@@ -84,6 +99,19 @@ export function createVaultTools(options: VaultToolOptions): ServerTool[] {
 
 function isWithin(parent: string, target: string): boolean {
   return target === parent || target.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
+}
+
+/**
+ * Whether a resolved path is denied, itself or as a descendant of a denied path.
+ *
+ * Both sides are real paths, so this is exact by path segment and cannot be
+ * walked around with a symlink: a request that reaches a denied file through an
+ * alias still resolves to the denied real path. It is a path rule, not an inode
+ * rule — a copy or a hard link inside an allowed tree is a different name for the
+ * same content and is not what this check names.
+ */
+function isExcluded(denials: readonly string[], resolved: string): boolean {
+  return denials.some((denial) => isWithin(denial, resolved));
 }
 
 function positiveInteger(value: number | undefined, name: string, fallback: number): number {
@@ -145,10 +173,15 @@ function resolveState(options: VaultToolOptions): VaultState {
     entries.add(entry);
   }
 
+  const denials = resolveDenials(options.deny, root);
+
   return {
     root,
     entries: [...entries].sort(),
-    searchRoots: pruneNested([...entries]),
+    denials,
+    // A denied subtree is dropped before the walk, so a search never enters it and
+    // the scan budget is spent on allowed files only.
+    searchRoots: pruneNested([...entries]).filter((entry) => !isExcluded(denials, entry)),
     caps: {
       maxReadBytes: positiveInteger(options.maxReadBytes, "maxReadBytes", DEFAULT_VAULT_MAX_READ_BYTES),
       maxSearchResults: positiveInteger(options.maxSearchResults, "maxSearchResults", DEFAULT_VAULT_MAX_SEARCH_RESULTS),
@@ -162,6 +195,31 @@ function resolveState(options: VaultToolOptions): VaultState {
       deadlineMs: nonNegativeInteger(options.deadlineMs, "deadlineMs", DEFAULT_VAULT_DEADLINE_MS),
     },
   };
+}
+
+/**
+ * Resolves the optional deny list to real paths at startup.
+ *
+ * Fail-closed in every direction: an entry that does not exist, is absolute,
+ * leaves the root by traversal or by a symlink target is a startup error. A deny
+ * entry never widens anything, so refusing to start is always the safe answer.
+ */
+function resolveDenials(raw: readonly string[] | undefined, root: string): string[] {
+  if (raw === undefined) return [];
+  const denials = new Set<string>();
+  for (const entry of raw) {
+    const normalized = normalizeRelativePath(entry, "deny entry");
+    const target = normalized.length === 0 ? root : resolve(root, normalized);
+    let denied: string;
+    try {
+      denied = realpathSync(target);
+    } catch {
+      throw new Error("A vault deny entry does not exist or is not readable.");
+    }
+    if (!isWithin(root, denied)) throw new Error("A vault deny entry resolves outside the vault root.");
+    denials.add(denied);
+  }
+  return [...denials].sort();
 }
 
 function nonNegativeInteger(value: number | undefined, name: string, fallback: number): number {
@@ -232,6 +290,10 @@ async function readBounded(path: string, maxBytes: number): Promise<{ content: s
  *
  * The resolved path is what the caller opens; the request string is never reused
  * after this point, so a relative path cannot be re-interpreted later.
+ *
+ * The deny list is deliberately *not* applied here: a read refuses a denied path
+ * (`authorizeFile`), while a search omits a denied scope and keeps the allowed
+ * part of a scope that merely contains one. Both callers must decide, and both do.
  */
 async function authorize(
   state: VaultState,
@@ -253,9 +315,17 @@ async function authorize(
   return { resolved, isFile: info.isFile(), isDirectory: info.isDirectory() };
 }
 
-/** The same check for a read: only regular files are read. */
+/**
+ * The same check for a read: not denied, and only regular files are read.
+ *
+ * Deny is decided first, so a denied directory is answered as excluded rather
+ * than as the wrong kind — the kind of a denied path is not the caller's business.
+ */
 async function authorizeFile(state: VaultState, target: string): Promise<string> {
   const authorized = await authorize(state, target);
+  if (isExcluded(state.denials, authorized.resolved)) {
+    throw new Error("The requested path is excluded from the vault.");
+  }
   if (!authorized.isFile) throw new Error("The requested path is not a file.");
   return authorized.resolved;
 }
@@ -431,6 +501,7 @@ function searchTool(state: VaultState): ServerTool {
 
       const walk = async (directory: string): Promise<void> => {
         if (stop !== undefined) return;
+        if (isExcluded(state.denials, directory)) return; // Never entered, not entered-and-skipped.
         context.signal.throwIfAborted();
         if (Date.now() - started >= state.caps.deadlineMs) {
           stop = "deadline";
@@ -448,13 +519,18 @@ function searchTool(state: VaultState): ServerTool {
         for (const entry of entries) {
           if (stop !== undefined) return;
           if (entry.isSymbolicLink()) continue; // No follow, no cycle, no escape.
+          // Neither side of the walk can be a symlink: the roots are real paths and
+          // this loop never descends into a link. The joined path is therefore the
+          // real path the deny list was validated against.
+          const child = join(directory, entry.name);
+          if (isExcluded(state.denials, child)) continue; // Pruned before the descent.
           if (entry.isDirectory()) {
             if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
-            await walk(join(directory, entry.name));
+            await walk(child);
             continue;
           }
           if (!entry.isFile()) continue;
-          await scanFile(join(directory, entry.name));
+          await scanFile(child);
         }
       };
 
@@ -471,10 +547,17 @@ function searchTool(state: VaultState): ServerTool {
   };
 }
 
-/** The paths a search may enter: the allowlist, or one allowed subpath. */
+/**
+ * The paths a search may enter: the allowlist, or one allowed subpath.
+ *
+ * A denied scope contributes nothing instead of failing the call, and so does a
+ * scope above a denial — the walk prunes that part. This is the one place where
+ * deny is a filter rather than a refusal: search reports hits, and a denied
+ * region has no hits to report.
+ */
 async function searchScope(state: VaultState, raw: unknown): Promise<string[]> {
   if (raw === undefined) return state.searchRoots;
   const requested = normalizeRelativePath(raw, "path");
   const { resolved } = await authorize(state, resolve(state.root, requested));
-  return [resolved];
+  return isExcluded(state.denials, resolved) ? [] : [resolved];
 }

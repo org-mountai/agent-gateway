@@ -36,7 +36,7 @@ src/
   server.ts           HTTP routing, auth, request lifecycle, JSON/SSE dispatch
   config.ts           composition-root configuration types (incl. reserved server tool names)
   bytes.ts            UTF-8 byte counting, code-point-safe truncation
-  adapters/vault.ts   read-only knowledge root, allowlist by real path, no writes
+  adapters/vault.ts   read-only knowledge root, allowlist + deny list by real path
   auth.ts             bearer authentication, principal derivation
   errors.ts           OpenAI-style error bodies, no internal detail
   limits.ts           enforced caps (body, messages, tools, time)
@@ -315,6 +315,16 @@ Decisions worth remembering:
    and search never follows symlinks. Startup is fail-closed on any invalid
    allowlist entry. A single-file search scope goes through the same reader, so
    the binary and unreadable skips apply there too.
+   The optional deny list runs through the same resolution and is matched the same
+   way, which is what makes it *not* bypassable: a request that reaches a denied
+   file through an alias still resolves to the denied real path, and an allow
+   entry inside a denied subtree loses. Where allow is an admission and deny an
+   exclusion, deny is the last word — a read refuses, and a search prunes the
+   subtree before the walk so the excluded region costs no scan budget. A denied
+   *scope* is dropped rather than refused, because a search reports hits and a
+   denied region has none; the alternative would make the tool an oracle for what
+   the operator excluded. Deny is generic on purpose: the adapter knows no secret
+   name, and no path or entry from any list appears in an error.
 5. **No index, no cache, no mirror.** Search is a literal case-insensitive scan of
    the allowlisted tree. Cost is proportional to that tree, which is why the scan
    has file, hit, time and byte bounds and reports *why* it stopped
@@ -538,7 +548,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 141 contract tests, node:test
+npm test                # 157 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start
@@ -556,6 +566,8 @@ AGENT_GATEWAY_SYSTEM_PROMPT_FILE=<absolute prompt path> npm start
 
 # optional, same process: read-only knowledge root behind a relative allowlist
 AGENT_GATEWAY_VAULT_ROOT=<absolute checkout> AGENT_GATEWAY_VAULT_ALLOW=notes,projects
+# optional exclusion inside that allowlist; deny wins over allow
+AGENT_GATEWAY_VAULT_DENY=<paths-to-exclude>
 ```
 
 Every one of those values must already be in the environment; nothing is

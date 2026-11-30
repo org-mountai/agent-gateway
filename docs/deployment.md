@@ -53,6 +53,7 @@ message or log line ever contains a value or a path.
 | `PI_SYSTEM_PROMPT` **or** `AGENT_GATEWAY_SYSTEM_PROMPT_FILE` | with `pi`, exactly one | Server-owned policy, inline (one line) or from a file read at startup. |
 | `PI_PROVIDER`, `PI_CONTEXT_WINDOW`, `PI_MAX_TOKENS`, `PI_MAX_STEPS` | no | Optional provider overrides. |
 | `AGENT_GATEWAY_VAULT_ROOT`, `AGENT_GATEWAY_VAULT_ALLOW` | together or not at all | Optional read-only knowledge root and its relative allowlist. |
+| `AGENT_GATEWAY_VAULT_DENY` | no, needs the root | Optional comma-separated exclusion inside the allowlist; deny wins over allow. |
 | `AGENT_GATEWAY_SERVER_TOOL_BUDGET_BYTES` | no | Per-turn byte budget for server tool results; default 65536 when the vault is configured. |
 
 Model ids and the principal id must match `[A-Za-z0-9._-]+`; they become part of
@@ -116,6 +117,7 @@ PI_SYSTEM_PROMPT=<single-line-server-owned-policy>
 # Optional read-only knowledge root. Omit both lines for the phase-4 behaviour.
 # AGENT_GATEWAY_VAULT_ROOT=<absolute-path-to-checkout>
 # AGENT_GATEWAY_VAULT_ALLOW=notes,projects
+# AGENT_GATEWAY_VAULT_DENY=<paths-to-exclude>,<another>
 # AGENT_GATEWAY_SERVER_TOOL_BUDGET_BYTES=65536
 ```
 
@@ -145,6 +147,12 @@ ordering below.
 deployment already owns into two server tools. Nothing is searched or indexed in
 advance; a tool call reads the filesystem at request time.
 
+`AGENT_GATEWAY_VAULT_DENY` is the optional exclusion list for the case where the
+allowlist is the whole root (`"."`). It is deliberately generic: the gateway has
+no idea what a deployment considers private, so the list is exactly the paths the
+operator names, and nothing inside the code, the tests or the docs names a real
+one. Without it nothing changes; with it, deny wins.
+
 What the model gets:
 
 | Tool | Arguments | Answer |
@@ -159,9 +167,19 @@ Rules the code enforces, not the prompt:
   `notes-secret`). A request is resolved with `realpath` and then compared; the
   unresolved request string is never reopened. A symlink that leaves the allowlist
   is refused, and search does not follow symlinks at all.
+- **Deny wins over allow.** `AGENT_GATEWAY_VAULT_DENY` names paths the tools never
+  touch. A denied path is unreadable *and* unsearched, together with everything
+  below it, and a denied entry outranks an allow entry that names or contains it —
+  also when an allow entry is a symlink whose real target is denied. Matching is
+  by real path and by path segment, so `notes/internal` does not deny
+  `notes/internals`, and an alias cannot be used to reach the denied path.
+  `vault_read` refuses a denied path; `vault_search` prunes a denied subtree
+  before walking it, so a denied region costs no scan budget and produces no hit.
 - **Fail-closed startup.** Root without allowlist, allowlist without root, an
   empty allowlist, a missing entry, an absolute entry or an entry that resolves
-  outside the root all stop the process. There is no "allow everything" default.
+  outside the root all stop the process. The same holds for every deny entry, and
+  a deny list without a root or a deny list that comes out empty is refused by
+  variable name. There is no "allow everything" default.
 - **Read-only.** The adapter imports no write function and no shell. It reads
   regular files; directories, devices and FIFOs are refused.
 - **Bounded.** A scan stops at 5000 files, 1 MiB per file, 3000 ms and 20 hits, and
@@ -193,7 +211,8 @@ Operator duties:
 - `ProtectHome=true` (if you enable it) hides a checkout under `/home`; either move
   the checkout or leave `ProtectHome` off, as the template does.
 - Editing the checkout is allowed at any time — the tools read current files — but
-  editing the *allowlist* or the *root* is a restart. Neither value is reloaded.
+  editing the *allowlist*, the *deny list* or the *root* is a restart. None of
+  these values is reloaded.
 - The gateway never deletes or prunes the checkout. That is the operator's job,
   same as `storeDir`, and it is not covered by the store's retention rules.
 
@@ -204,6 +223,15 @@ content at an allowed path may change between two calls. The reader opens the
 rename cannot make the checked file and the read file differ; what remains is
 ordinary filesystem semantics: whoever can write inside the vault can change what
 an allowed path contains. Keep that write access away from the service and from
+anything that ingests untrusted text.
+
+Two limits of the deny list are worth stating plainly, because they are limits of
+any path-based rule and not bugs: it matches *names*, not inodes, so a hard link
+or a copy of denied content placed inside an allowed tree is a different name and
+is read normally; and it evaluates the tree as it is *now*, so whoever can move
+files inside the vault can move them out of a denied path. The deny list protects
+against the wrong files being readable, not against someone who already has write
+access to the vault. Keep that access away from the service user and from
 anything that ingests untrusted text.
 
 ## Unit template

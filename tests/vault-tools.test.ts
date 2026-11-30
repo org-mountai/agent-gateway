@@ -433,3 +433,272 @@ test("the adapter's imports contain no write and no shell capability", () => {
     assert.equal(fsImports.includes(forbidden), false, `${forbidden} must not be imported`);
   }
 });
+
+/* -------------------------------------------------------------------- deny -- *
+ * The deny list is the generic exclusion a deployment needs when its allowlist
+ * is the whole root. Nothing here knows what a deployment considers private: the
+ * fixture names are arbitrary, the rule is path-based and deny wins over allow.
+ * ---------------------------------------------------------------------------- */
+
+function denyFixture(): Fixture {
+  const created = fixture();
+  created.write("notes/a.md", "alpha public\n");
+  created.write("notes/open/b.md", "alpha open\n");
+  created.write("notes/internal/ledger.md", "alpha internal\n");
+  created.write("notes/internal/deep/more.md", "alpha deep\n");
+  created.write("other/c.md", "alpha other\n");
+  created.write("restricted/x.md", "alpha restricted\n");
+  return created;
+}
+
+/** Deny entries used by most tests below; deliberately unremarkable names. */
+const DENY = ["notes/internal", "other/c.md", "restricted"] as const;
+
+async function refuse(
+  tools: ServerTool[],
+  name: string,
+  args: Record<string, unknown>,
+  label: string,
+  root?: string,
+): Promise<void> {
+  await assert.rejects(
+    tool(tools, name).execute(args, { signal: new AbortController().signal, budget: createServerToolBudget() }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error, label);
+      assert.equal(error.message.includes("alpha"), false, `${label}: an error never carries content`);
+      if (root !== undefined) {
+        assert.equal(error.message.includes(root), false, `${label}: an error never names an absolute path`);
+      }
+      for (const entry of DENY) {
+        assert.equal(error.message.includes(entry), false, `${label}: an error never names a deny entry`);
+      }
+      return true;
+    },
+    label,
+  );
+}
+
+test("a denied file is refused for read even when the allowlist admits it", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY });
+
+  await refuse(tools, "vault_read", { path: "other/c.md" }, "denied single file", created.root);
+  await refuse(tools, "vault_read", { path: "restricted/x.md" }, "file below a denied directory", created.root);
+
+  const allowed = await run(tools, "vault_read", { path: "notes/a.md" });
+  assert.equal(allowed.payload["content"], "alpha public\n");
+});
+
+test("a denied directory is refused for read, itself and every descendant", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY });
+
+  for (const path of ["notes/internal", "notes/internal/ledger.md", "notes/internal/deep/more.md"]) {
+    await refuse(tools, "vault_read", { path }, `${path} is denied`, created.root);
+  }
+
+  const sibling = await run(tools, "vault_read", { path: "notes/open/b.md" });
+  assert.equal(sibling.payload["content"], "alpha open\n", "a sibling of the denied subtree stays readable");
+});
+
+test("deny wins over an allow entry that names or contains it", async () => {
+  const nestedAllow = createVaultTools({ root: denyFixture().root, allow: ["notes/internal"], deny: ["notes/internal"] });
+  await refuse(nestedAllow, "vault_read", { path: "notes/internal/ledger.md" }, "identical entry", undefined);
+
+  const deepAllow = createVaultTools({
+    root: denyFixture().root,
+    allow: ["notes/internal/deep"],
+    deny: ["notes/internal"],
+  });
+  await refuse(deepAllow, "vault_read", { path: "notes/internal/deep/more.md" }, "allow nested inside deny", undefined);
+
+  const rootDenied = createVaultTools({ root: denyFixture().root, allow: ["."], deny: ["."] });
+  await refuse(rootDenied, "vault_read", { path: "notes/a.md" }, "the whole root denied", undefined);
+  const empty = await run(rootDenied, "vault_search", { query: "alpha" });
+  assert.deepEqual(empty.payload["results"], []);
+});
+
+test("a deny entry is matched by path segment, not by string prefix", async () => {
+  const created = denyFixture();
+  created.write("notes/internals/y.md", "alpha internals\n");
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: ["notes/internal"] });
+
+  const { payload } = await run(tools, "vault_read", { path: "notes/internals/y.md" });
+  assert.equal(payload["content"], "alpha internals\n", "`notes/internal` does not deny `notes/internals`");
+  await refuse(tools, "vault_read", { path: "notes/internal/ledger.md" }, "the exact segment is denied");
+});
+
+test("a deny entry cannot be bypassed through a symlink alias", async () => {
+  const created = denyFixture();
+  // Aliases inside an allowed tree, pointing at denied files and directories.
+  symlinkSync(join(created.root, "other", "c.md"), join(created.root, "notes", "alias.md"));
+  symlinkSync(join(created.root, "notes", "internal"), join(created.root, "notes", "alias-dir"));
+  // An allowed alias that points at a tree which is allowed but partly denied.
+  symlinkSync(join(created.root, "notes"), join(created.root, "notes-alias"));
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY });
+
+  await refuse(tools, "vault_read", { path: "notes/alias.md" }, "symlink to a denied file", created.root);
+  await refuse(
+    tools,
+    "vault_read",
+    { path: "notes/alias-dir/ledger.md" },
+    "file below a symlink to a denied directory",
+    created.root,
+  );
+  await refuse(
+    tools,
+    "vault_read",
+    { path: "notes-alias/internal/ledger.md" },
+    "an allowed alias does not lift a denial",
+    created.root,
+  );
+
+  const reached = await run(tools, "vault_read", { path: "notes-alias/open/b.md" });
+  assert.equal(reached.payload["content"], "alpha open\n", "a symlinked allow root keeps its allowed part");
+});
+
+test("a deny entry that is itself a symlink denies the path it resolves to", async () => {
+  const created = denyFixture();
+  // The deny list names an alias of an allowed directory; denying it denies the
+  // real tree, because the deny list is matched by real path.
+  symlinkSync(join(created.root, "notes", "open"), join(created.root, "open-alias"));
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: ["open-alias"] });
+
+  await refuse(tools, "vault_read", { path: "notes/open/b.md" }, "the resolved target is denied", created.root);
+  await refuse(tools, "vault_read", { path: "open-alias/b.md" }, "the alias is denied too", created.root);
+});
+
+test("a denied subtree is never entered by search, and denied files are skipped", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY, maxSearchFileBytes: 4_096 });
+
+  const { payload } = await run(tools, "vault_search", { query: "alpha" });
+  const paths = payload["results"].map((hit: Record<string, unknown>) => hit["path"]);
+
+  assert.deepEqual(paths, ["notes/a.md", "notes/open/b.md"], "only the allowed files are reported");
+  assert.equal(payload["truncated"], false);
+});
+
+test("search prunes a denied subtree instead of spending its scan budget on it", async () => {
+  const created = fixture();
+  // Alphabetically first, so an unpruned walk would spend the budget here.
+  for (let index = 0; index < 5; index += 1) created.write(`a-denied/file${index}.md`, "alpha denied\n");
+  created.write("z-open/found.md", "alpha found\n");
+  created.write("z-open/later.md", "alpha later\n");
+  const tools = createVaultTools({
+    root: created.root,
+    allow: ["."],
+    deny: ["a-denied"],
+    maxSearchFiles: 1,
+    maxSearchFileBytes: 4_096,
+  });
+
+  const { payload } = await run(tools, "vault_search", { query: "alpha" });
+  assert.deepEqual(
+    payload["results"].map((hit: Record<string, unknown>) => hit["path"]),
+    ["z-open/found.md"],
+    "the denied tree costs no scan budget, so the first allowed file is still scanned",
+  );
+  assert.equal(payload["truncated"], true, "the scan budget still applies to the allowed tree");
+});
+
+test("search ignores a denied scope instead of entering it", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY, maxSearchFileBytes: 4_096 });
+
+  for (const path of ["other/c.md", "notes/internal", "notes/internal/ledger.md", "restricted"]) {
+    const { payload } = await run(tools, "vault_search", { query: "alpha", path });
+    assert.deepEqual(payload["results"], [], `${path} contributes nothing`);
+    assert.equal(payload["truncated"], false);
+  }
+
+  const parent = await run(tools, "vault_search", { query: "alpha", path: "notes" });
+  assert.deepEqual(
+    parent.payload["results"].map((hit: Record<string, unknown>) => hit["path"]),
+    ["notes/a.md", "notes/open/b.md"],
+    "a scope above a denial keeps its allowed part",
+  );
+});
+
+test("overlapping allow roots and deny entries report no file twice", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({
+    root: created.root,
+    allow: [".", "notes", "notes/open", "notes/open/b.md", "notes/internal"],
+    deny: DENY,
+    maxSearchFileBytes: 4_096,
+  });
+
+  const { payload } = await run(tools, "vault_search", { query: "alpha" });
+  const paths = payload["results"].map((hit: Record<string, unknown>) => hit["path"]);
+  assert.deepEqual(paths, ["notes/a.md", "notes/open/b.md"]);
+  assert.equal(new Set(paths).size, paths.length, "no duplicate hit");
+});
+
+test("an allow symlink whose real root is denied contributes no search result", async () => {
+  const created = denyFixture();
+  symlinkSync(join(created.root, "restricted"), join(created.root, "restricted-alias"));
+  const tools = createVaultTools({ root: created.root, allow: ["restricted-alias"], deny: ["restricted"] });
+
+  const { payload } = await run(tools, "vault_search", { query: "alpha" });
+  assert.deepEqual(payload["results"], [], "an allow entry does not outrank a denial");
+});
+
+test("a deny entry is normalized like an allow entry", async () => {
+  const created = denyFixture();
+  // Operators write these forms; all four name the same path.
+  for (const entry of ["notes/internal", "notes/internal/", "./notes/internal", "notes//internal"]) {
+    const tools = createVaultTools({ root: created.root, allow: ["."], deny: [entry] });
+    await refuse(tools, "vault_read", { path: "notes/internal/ledger.md" }, `${entry} is the same deny entry`);
+    const open = await run(tools, "vault_read", { path: "notes/open/b.md" });
+    assert.equal(open.payload["content"], "alpha open\n");
+  }
+});
+
+test("the deny list is fail-closed on invalid configuration", () => {
+  const created = denyFixture();
+  writeFileSync(join(created.outside, "secret.md"), "outside\n");
+  symlinkSync(created.outside, join(created.root, "linked-outside"));
+
+  const invalid: { root: string; allow: string[]; deny: string[] }[] = [
+    { root: created.root, allow: ["."], deny: ["missing"] },
+    { root: created.root, allow: ["."], deny: ["../outside"] },
+    { root: created.root, allow: ["."], deny: ["notes/../../outside"] },
+    { root: created.root, allow: ["."], deny: ["/etc"] },
+    { root: created.root, allow: ["."], deny: ["linked-outside"] },
+    { root: created.root, allow: ["."], deny: ["notes/a.md/missing"] },
+    { root: created.root, allow: ["."], deny: [""] },
+    { root: join(created.root, "missing"), allow: ["."], deny: ["notes"] },
+  ];
+
+  for (const options of invalid) {
+    assert.throws(
+      () => createVaultTools(options),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message.includes(created.root), false, `no path for ${JSON.stringify(options.deny)}`);
+        assert.equal(error.message.includes("secret.md"), false, "no content in a startup error");
+        return true;
+      },
+      `${JSON.stringify(options.deny)} must be refused`,
+    );
+  }
+});
+
+test("no deny list keeps the previous behaviour exactly", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], maxSearchFileBytes: 4_096 });
+
+  const read = await run(tools, "vault_read", { path: "notes/internal/ledger.md" });
+  assert.equal(read.payload["content"], "alpha internal\n");
+
+  const { payload } = await run(tools, "vault_search", { query: "alpha" });
+  assert.deepEqual(
+    payload["results"].map((hit: Record<string, unknown>) => hit["path"]),
+    ["notes/a.md", "notes/internal/deep/more.md", "notes/internal/ledger.md", "notes/open/b.md", "other/c.md", "restricted/x.md"],
+  );
+
+  const empty = createVaultTools({ root: created.root, allow: ["."], deny: [], maxSearchFileBytes: 4_096 });
+  const emptyRun = await run(empty, "vault_search", { query: "alpha" });
+  assert.deepEqual(emptyRun.payload["results"], payload["results"], "an empty deny list changes nothing");
+});
