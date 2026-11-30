@@ -723,3 +723,120 @@ test("an idempotent replay of a resumed turn does not run the recovery twice", a
   assert.deepEqual(replay.body, resumed.body, "the replay returns the recorded response");
   assert.equal(upstream.callCount, 2, "a replay never re-runs the turn or the recovery");
 });
+
+test("a renamed historical tool id does not disturb the current turn in Pi", async (t) => {
+  const upstream = createFauxUpstream([
+    () => fauxAssistantMessage(fauxToolCall("device_time", {}, { id: "call_current_1" }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("Zwölf Uhr, aktuell."),
+  ]);
+  const server = await startGateway({
+    runtime: createPiRuntime({
+      storeDir: tempStore(),
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => server.close());
+
+  const conversation = { "x-agent-conversation-id": "conv-pi-renamed-history" };
+  const first = await postCompletion(
+    server.url,
+    { model: "assistant", tools: TOOLS, messages: [USER] },
+    conversation,
+  );
+  const call = (first.body as ToolCallBody).choices[0]?.message.tool_calls?.[0];
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.ok(call);
+
+  // The client resends its whole conversation and renamed a colliding older call
+  // id (`raw` → `raw-2`) in both halves of the pair.
+  const second = await postCompletion(
+    server.url,
+    {
+      model: "assistant",
+      tools: TOOLS,
+      messages: [
+        USER,
+        { role: "assistant", content: null, tool_calls: [{ id: "raw", type: "function", function: { name: "device_time", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "raw", content: "altes Ergebnis" },
+        { role: "assistant", content: "Alte Antwort." },
+        // A second closed pair, whose call id the client had to rename.
+        { role: "assistant", content: null, tool_calls: [{ id: "raw-2", type: "function", function: { name: "device_time", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "raw-2", content: "altes Ergebnis, umbenannt" },
+        { role: "assistant", content: null, tool_calls: [call] },
+        { role: "tool", tool_call_id: call.id, content: "12:00" },
+      ],
+    },
+    conversation,
+  );
+
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal((second.body as ToolCallBody).choices[0]?.message.content, "Zwölf Uhr, aktuell.");
+
+  const transcript = upstream.seen[1]!;
+  // The native session already holds the earlier turns, so only the current
+  // result is replayed as data — the renamed historical pair stayed history and
+  // did not have to match anything.
+  const results = transcript.filter((message) => message.role === "toolResult");
+  assert.deepEqual(
+    results.map((message) => (message.role === "toolResult" ? message.toolCallId : "")),
+    [call.id],
+    "only the current result answers this turn",
+  );
+  assert.ok(
+    transcript.some((message) => message.role === "user" && message.content === USER.content),
+    "the same native conversation continued, not a new one",
+  );
+});
+
+test("a prompt after a closed tool result abandons the pending call without dangling", async (t) => {
+  const upstream = createFauxUpstream([
+    () => fauxAssistantMessage(fauxToolCall("device_time", {}, { id: "call_abandon_http" }), { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("Ohne Werkzeug weiter."),
+  ]);
+  const server = await startGateway({
+    runtime: createPiRuntime({
+      storeDir: tempStore(),
+      model: upstream.model,
+      streamFn: upstream.streamFn,
+      systemPrompt: "You are the gateway.",
+    }),
+  });
+  t.after(() => server.close());
+
+  const conversation = { "x-agent-conversation-id": "conv-pi-abandon-http" };
+  const first = await postCompletion(
+    server.url,
+    { model: "assistant", tools: TOOLS, messages: [USER] },
+    conversation,
+  );
+  const call = (first.body as ToolCallBody).choices[0]?.message.tool_calls?.[0];
+  assert.equal(first.status, 200);
+
+  // The client gives up on the call and simply writes again, resending history
+  // that ends with a prompt and no result block.
+  const second = await postCompletion(
+    server.url,
+    {
+      model: "assistant",
+      tools: TOOLS,
+      messages: [
+        USER,
+        { role: "assistant", content: null, tool_calls: [call] },
+        { role: "assistant", content: "Dazwischen eine Antwort." },
+        { role: "user", content: "Neue Frage." },
+      ],
+    },
+    conversation,
+  );
+
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal((second.body as ToolCallBody).choices[0]?.message.content, "Ohne Werkzeug weiter.");
+  const transcript = upstream.seen[1]!;
+  assert.equal(
+    transcript.some((message) => message.role === "toolResult"),
+    false,
+    "the abandoned call leaves no unanswered tool result behind",
+  );
+});

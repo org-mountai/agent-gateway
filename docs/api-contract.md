@@ -216,6 +216,28 @@ The client then returns the assistant tool-call message and one `role: "tool"`
 message for each result in the next request. The runtime resumes and may issue
 further client calls or final text.
 
+**Only the trailing block is the answer.** Tool results are validated as the
+maximal run of `role: "tool"` messages at the end of the transcript, and nothing
+else:
+
+| Transcript | Result |
+|---|---|
+| ends with tool results that answer the open call set exactly | accepted; those calls are consumed |
+| ends with tool results, one id unknown, duplicated, missing or extra | `409 tool_result_mismatch` |
+| ends with a non-tool message (a prompt, an assistant turn) | no tool answer at all: nothing is validated and the pending call is abandoned |
+| earlier tool results, followed by a later user or assistant message | closed history, never matched again |
+
+Historical results are deliberately not compared to the open calls. A client that
+resends the whole conversation may legitimately show an older result under a
+different id — the first client rewrites colliding call ids, so `raw` becomes
+`raw-2` in both halves of the pair
+([notes](integrations/open-minis.md#tool-call-id-rewriting)). Matching history
+would refuse a correct request; matching only the trailing block cannot, because
+the open set is consumed only by the current answer. The block is defined by
+position alone: no tool-name matching, no transcript similarity, no heuristic.
+The same rule decides which conversation a header-less tool result belongs to, so
+recovery also uses the trailing block only.
+
 ### Conversation continuity and deltas
 
 The gateway keeps one native runtime conversation per authenticated

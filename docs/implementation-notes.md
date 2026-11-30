@@ -378,6 +378,17 @@ green on its first run. It is regression protection, not a red→green cycle.
 - Reasoning is emitted only as `reasoning_content` (SSE delta and message field).
   `reasoning` and `reasoning_details` are never emitted, because some clients
   render duplicates.
+- Tool results are validated as the **trailing block** only: the maximal run of
+  `role: "tool"` messages at the end of the request. Earlier results are closed
+  history and are never matched against the open calls; a transcript that ends
+  with a prompt abandons the pending call, as before. This is what makes a client
+  that resends the whole conversation work even though it rewrites colliding
+  historical call ids (`raw` → `raw-2`, see
+  [the Open Minis notes](integrations/open-minis.md#tool-call-id-rewriting)).
+  The check itself is unchanged in strictness — unknown, missing, duplicated or
+  extra ids in the current block are still `409 tool_result_mismatch` — and the
+  block is defined by position only, with no name or transcript heuristic. The
+  same trailing block decides which conversation a header-less result belongs to.
 - `content` may be a string or an array of **text** content parts for every role;
   parts are concatenated in the order sent with no separator, which is what the
   client does itself. This is not a general content-parts implementation: any part
@@ -444,7 +455,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 100 contract tests, node:test
+npm test                # 105 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start

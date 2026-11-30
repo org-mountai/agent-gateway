@@ -156,6 +156,25 @@ gateway was the one refusing a legitimate text shape:
 The gateway now joins text parts in order and still refuses every non-text part.
 Image input is not enabled by this and must not be inferred from it.
 
+## Tool-call id rewriting
+
+Measured 2026-11-30, from a second abort and the client's source
+(`globallyDedupeToolCallIds`): Open Minis renames a historical tool-call id when
+it would collide with an older one in the same conversation, and it rewrites both
+halves of the pair — the `tool_calls[].id` in the assistant message and the
+`tool_call_id` of the result. `raw` becomes `raw-2`.
+
+Consequences for a gateway that sees the full transcript on every request:
+
+- an older `role: "tool"` result can no longer match the id this gateway issued
+  at the time, so comparing *all* results in the transcript against the open call
+  set rejects a perfectly valid request with `409 tool_result_mismatch`;
+- the rewritten ids are stable inside the client's own transcript, so they are
+  consistent history — just not ids the gateway ever handed out.
+
+The gateway therefore validates only the trailing block of tool results, which is
+the only part that answers the current turn. History stays history.
+
 ## Restart and reconnect
 
 Second measured case, same day: the client (or the gateway) restarted between the

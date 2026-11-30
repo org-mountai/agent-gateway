@@ -61,6 +61,8 @@ never runs on the server.
 | tool choice without a neutral meaning is refused before the runtime | `tests/validation.test.ts`, `tests/pi-http.test.ts` |
 | provider composition is explicit and performs no network call | `tests/pi-provider.test.ts` |
 | text content parts concatenated in order for every role, non-text parts refused | `tests/validation.test.ts` |
+| only the trailing tool-result block is validated; renamed historical ids stay history | `tests/tool-resume.test.ts`, `tests/pi-http.test.ts` |
+| a prompt after a closed tool result abandons the pending call with no dangling call | `tests/tool-resume.test.ts`, `tests/pi-http.test.ts` |
 | a suspended call resumes after a rebuilt gateway **without** a conversation header | `tests/pi-http.test.ts` |
 | recovery never crosses principal or logical model; ambiguity and unknown ids refused | `tests/pi-http.test.ts` |
 | an idempotent replay of a recovered turn does not run the recovery twice | `tests/pi-http.test.ts` |
