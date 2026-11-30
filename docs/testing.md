@@ -6,8 +6,10 @@ Open Minis client on the direct route. Layer 4b repeated it through Bifrost, and
 the GUI cases — reopening a conversation, cancellation with repeated aborts, and
 reconnect — are green on both routes. Only reasoning aliases against an upstream
 that actually emits reasoning remain unexercised. The phase-5 slice (prompt file,
-read-only knowledge root, per-turn result budget, reserved tool names) is covered
-by layer 2 only: 161 contract tests, no real checkout and no deployment.
+read-only knowledge root, per-turn result budget, reserved tool names) is covered by
+layer 2 — 161 contract tests — and, as a read-only deployment, by layer 5: a
+separate companion installation measured on both routes. Nothing in this slice has
+been measured with a write path, a host action or a task owner, because none exists.
 
 ## Layers
 
@@ -21,6 +23,8 @@ contract fixtures + fake runtime
        real upstream + real Minis client
              ↓
  optional proxy path (Bifrost), same tests again   (layer 4b, measured once)
+             ↓
+ separate companion installation, read-only tools   (layer 5, measured once)
 ```
 
 A passing layer never substitutes for the next. In particular, a text-only
@@ -174,6 +178,35 @@ Not covered: reasoning aliases against an upstream that emits reasoning;
 `model_retrieve`; error mapping and retries through the proxy; cost. The Bifrost
 version was not recorded, so these results belong to an unnamed build. Details:
 [the Bifrost notes](integrations/bifrost.md).
+
+## Layer 5: real companion deployment, read-only
+
+Measured once, 2026-11-30, on the code at `e38c3f1`, in a **separate companion
+installation**: its own unit, configuration, store directory and credential, next
+to the development service rather than replacing it. It answers from a read-only
+export of the whole subject-matter knowledge base, with an explicit exclusion list
+for paths that are not subject matter. No shell, no write tool and no host
+capability was composed, so `vault_read` and `vault_search` were the only server
+tools the model could reach.
+
+Green on the direct route and through a separate Bifrost custom provider holding
+its own separate virtual key:
+
+- identity and current focus answered from the export, not from a prompt guess;
+- conversation continuity across turns;
+- the vault tools returned real stored content, marked as data rather than as
+  instructions;
+- one read-only device tool executed **locally on the client**, so the tool
+  boundary stayed where it belongs;
+- model discovery and text, including through the proxy, held for this second and
+  isolated configuration as well (layer 4b's cases, re-measured here).
+
+Not covered by this layer, and deliberately not implied by it: any write, any host
+action, any explicitly approved cross-node task with a traceable owner, and any
+automatic reconciliation between the export and its source — the export is a
+**snapshot**, so "current" means "as of the last export". Recorded without host
+addresses, provider or key labels, conversation or session identifiers, message
+contents, device values or credentials.
 
 ## Real-client safety rehearsal
 

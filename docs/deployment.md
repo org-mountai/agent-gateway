@@ -7,8 +7,9 @@ service; `GET /healthz` answered and the authenticated model read worked. A
 successful start on one host is not a production validation: no load, restart,
 update or rollback was exercised there, and no other distribution or systemd
 version was tried. The optional prompt file and read-only knowledge root described
-below have **never** run on that host — they are implemented and tested against
-temp directories only.
+below have never run on *that* host; they were measured in a separate companion
+installation of the same code, described
+[further down](#a-second-separate-installation-for-a-companion).
 
 This document describes one non-production deployment of the current code: one
 host, one systemd unit, one unprivileged user, one process. It is the direct
@@ -25,6 +26,7 @@ Two distinguishable stages, do not conflate them:
 |---|---|---|
 | Development service | client → private Tailnet address → gateway | yes |
 | Bifrost in front | client → Bifrost custom provider → gateway | measured once, 2026-11-30: text and one device tool round trip; see [the Bifrost notes](integrations/bifrost.md) |
+| Companion installation | a second unit of the same code, read-only tools, both routes | described generically [below](#a-second-separate-installation-for-a-companion); measured once, 2026-11-30 |
 
 Bifrost, if used, adds virtual-key governance and routing in front of this
 service. It does not change this unit, and the gateway still authenticates the
@@ -224,6 +226,11 @@ Operator duties:
 - The gateway never deletes or prunes the checkout. That is the operator's job,
   same as `storeDir`, and it is not covered by the store's retention rules.
 
+The second, separate installation described [below](#a-second-separate-installation-for-a-companion)
+is where this adapter has actually run; it uses an exported snapshot rather than a
+live checkout, so read that section before deciding to point the root at anything
+that changes underneath the service.
+
 Known limits of this slice: paths are POSIX-only; there is no search index, so a
 scan is proportional to the allowlisted tree; and the tools read *current* files —
 content at an allowed path may change between two calls. The reader opens the
@@ -241,6 +248,47 @@ files inside the vault can move them out of a denied path. The deny list protect
 against the wrong files being readable, not against someone who already has write
 access to the vault. Keep that access away from the service user and from
 anything that ingests untrusted text.
+
+## A second, separate installation for a companion
+
+The companion is a **second instance of the same code**, not a mode of the first
+one: its own unit, its own environment file, its own service user, its own
+credential and its own `storeDir`. The development instance above keeps running
+unchanged, its unit stays installed, and it is the rollback: stopping the companion
+unit leaves the direct route exactly as it was.
+
+Everything in this runbook applies — same entrypoint, same environment file format,
+same hardening, same single-process rule. The differences that define the
+companion:
+
+- **Prompt from a file.** `AGENT_GATEWAY_SYSTEM_PROMPT_FILE` instead of one inline
+  line, so the policy is a document the operator maintains and reviews.
+- **The knowledge base as a read-only export**, not a live checkout:
+  `AGENT_GATEWAY_VAULT_ALLOW=.` with `AGENT_GATEWAY_VAULT_DENY` naming what is not
+  subject matter. Both lists are validated once at startup, so the export must
+  contain the excluded placeholders even when they are empty — an excluded entry
+  that does not exist at startup stops the process, by design.
+- **Read-only by construction.** No shell and no write tool are composed. The
+  companion can answer from the knowledge base and cannot change it, cannot run
+  anything on the host and does not own a task. Writes remain with the existing
+  review and approval paths.
+
+**The export is a snapshot, and that is a deliberate property.** The operator copies
+it into a directory this deployment owns; there is no watcher, no reconciliation and
+no sync job in the code. Two consequences must be stated to whoever uses the
+companion: answers reflect the **last export**, and the age of that export is
+invisible to the model unless the prompt or the export itself says so. Refreshing it
+is an operator duty and belongs on whatever schedule the knowledge base actually has.
+
+Applying changes: a refreshed export with unchanged lists needs **no restart**,
+because files are read at request time. Changing the *root*, the *allowlist* or the
+*deny list* is a restart, like every other value in this runbook.
+
+Measured once, 2026-11-30, in a real companion installation: identity, current focus
+and conversation continuity answered from the export on the direct route and through
+the proxy, and one read-only device tool executed locally on the client. Not measured
+there, because none of it exists: any write, any host action, any task ownership or
+any automatic reconciliation.
 
 ## Unit template
 

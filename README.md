@@ -22,13 +22,16 @@ the gateway core. A deployment supplies those through configuration and plugins.
 **Phases 1–4 complete, phases 3–4 for one real upstream only.** Phase 4 was
 accepted in the real Open Minis client on both routes — directly and through
 Bifrost — including conversation continuity, cancellation and reconnect. Phase 5
-has its first code slice: a file-based server prompt, a read-only knowledge-root
-adapter (`vault_read`, `vault_search`) with a realpath-enforced allowlist and an
-optional deny list inside it, and a per-turn byte budget for server tool results. None of that has run against a real
-deployment yet. A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
-and `POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs
-the deterministic fake runtime; a real model is composed only with
-`AGENT_GATEWAY_RUNTIME=pi`.
+has its first real slice **accepted in a deployment**: a separate companion
+service — its own unit, configuration and credential — with a server prompt from a
+file, the whole subject-matter knowledge base as a read-only export (allowlisted
+root, configured exclusions, per-turn result budget) and no shell, write or host
+capability composed at all. The original phase-5 exit is **not** reached: there is
+no write path, no host broker and no task owner, so no cross-node task with a
+traceable owner can happen. A Node.js/TypeScript core serves `GET /healthz`,
+`GET /v1/models` and `POST /v1/chat/completions` (JSON and SSE). The default
+`npm start` still runs the deterministic fake runtime; a real model is composed only
+with `AGENT_GATEWAY_RUNTIME=pi`.
 
 Verified at the HTTP seam against Pi's own faux upstream model: client tool
 suspension and resume with the same tool-call id, streaming and non-streaming,
@@ -84,6 +87,31 @@ equals the upstream key. See [the architecture](docs/architecture.md),
 
 Not production ready: no multi-process coordination, no retention policy, and
 in-memory idempotency records.
+
+**The read-only slice is measured, the rest is not.** Measured 2026-11-30, on both
+routes, in the real client: the companion answered identity, current focus and
+conversation continuity from its knowledge export, and a read-only device tool still
+executed locally on the device ([verification](docs/testing.md#layer-5-real-companion-deployment-read-only),
+[the plan](docs/plan.md#accepted-first-real-read-only-deployment-slice)). Not
+measured, and not implemented: any write, any host action, any task ownership.
+
+Open operational tasks, in the order they would matter:
+
+1. **Refresh the knowledge export.** It is a snapshot, not a live checkout: no
+   watcher, no reconciliation. Until that is scheduled and observed, answers can be
+   stale while looking authoritative.
+2. **Retention and deletion** for stored sessions and idempotency records; today
+   they live until the process or the operator removes them.
+3. **Multi-process coordination** and a durable idempotency store, before more than
+   one replica is even considered.
+4. **Write path, host broker and task owner** — the other half of the phase-5 exit.
+   Deliberately absent; they would arrive through the existing review and approval
+   paths, not as a shell.
+5. **Unmeasured client surfaces**: reasoning aliases against an upstream that
+   actually emits reasoning, and upstream error mapping, retries and cost through
+   the proxy. The measured Bifrost build is still unnamed.
+6. **Backup, restore and a rollback rehearsal** on the companion unit; today the
+   rollback is "stop the new unit, use the direct route".
 
 ## Why not a plain LLM proxy?
 

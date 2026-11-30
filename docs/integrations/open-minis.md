@@ -284,6 +284,34 @@ A stable client-sent conversation id remains the better long-term contract; the
 fallback exists so a real client without one is not forced into two native
 branches, not as a replacement for the header.
 
+## Companion deployment on both routes, measured 2026-11-30
+
+A second, separate gateway installation — its own service, configuration and
+credential — was measured with this client as a companion deployment: a
+server-owned prompt from a file, the whole subject-matter knowledge base exposed
+read-only, and no shell, no write tool and no host capability composed at all. Only
+`vault_read` and `vault_search` existed as server tools.
+
+Green on the **direct route** and then on the **proxy route**, the latter with its
+own custom provider and its own separate virtual key, without touching any existing
+provider entry or client default:
+
+- identity and current focus were answered from the knowledge export;
+- the conversation stayed continuous across turns;
+- the read-only tools returned real stored content, and the client rendered it as
+  an ordinary tool result;
+- one read-only device tool executed **locally on the device**, with the model
+  stating that the query ran client-side — the client-side tool boundary is
+  unchanged by a server-side knowledge root;
+- model discovery and text, including through the proxy, behaved as in the earlier
+  runs.
+
+Deliberately not claimed by this run, and not a property of the client either way:
+no write action, no host operation, no cross-node task with a traceable owner, and
+no automatic update of the exported knowledge — the deployment reads a snapshot.
+Recorded without provider or key labels, host addresses, ports, conversation or
+session identifiers, message contents or device values.
+
 ## Client behavior to preserve
 
 Open Minis owns its normal agent loop, conversation persistence, recent-chat

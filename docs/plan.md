@@ -4,8 +4,13 @@ Status: phase 0 complete, phase 1 implemented (protocol harness), phase 2
 implemented and proven against a fake upstream model, phase 3 executed once for
 one real upstream in a local development environment, and **phase 4 fully
 accepted** with the real Open Minis client on both routes — direct and through
-Bifrost — including continuity, cancellation and reconnect. Phase 5 is not
-started, 2026-11-30
+Bifrost — including continuity, cancellation and reconnect. Phase 5 has its
+**first real slice accepted**, 2026-11-30: a separate companion deployment that
+answers from a read-only export of the whole knowledge base, measured on both
+routes. The
+original phase-5 exit — one explicitly approved cross-node task with a traceable
+owner — is **not** reached and is not claimed; see
+[the accepted slice](#accepted-first-real-read-only-deployment-slice).
 
 ## Guiding constraint
 
@@ -211,13 +216,60 @@ no host access and no client configuration were touched:
   allowance, with an explicit marker instead of silent loss.
 - **Reserved tool names.** A client tool colliding with a server tool is a
   `400 tool_name_conflict` before the runtime starts, not a `500` from inside it.
-- **Unmarked territory.** No task system, no node identity, no write path, no
-  memory merge, no measured deployment run. The previous Minis provider and the
-  development unit are unchanged; a separate service, config and credential for
-  the companion remain a later step.
+- **Unmarked territory in that slice.** No task system, no node identity, no write
+  path, no memory merge, no deployment run. The previous Minis provider and the
+  development unit were unchanged, and a separate service, config and credential
+  for the companion remained a later step.
 
-Nothing above is evidence that phase 5 works in a deployment. The exit criterion
-still requires a real run against current canonical knowledge.
+That slice was merged unmeasured, against temp directories only. The deployment run
+that followed it is recorded next — it is evidence for the read-only half of the
+phase, and for nothing else.
+
+### Accepted: first real read-only deployment slice
+
+Measured and accepted on 2026-11-30, on the code at `e38c3f1` (161 contract
+tests). This is a **deployment of the code above**, not new code:
+
+- **A separate companion service.** Its own unit, configuration, store directory
+  and credential, next to the existing development service instead of replacing
+  it. Existing services, their defaults and the client's previous provider entry
+  are unchanged — nothing was switched globally, and the direct route stays
+  available as the rollback.
+- **Prompt from a file**, so the server-owned policy is one curated text the
+  operator maintains rather than a line in a unit file.
+- **The whole subject-matter knowledge base as a read-only export**, with the root
+  itself allowlisted and an explicit, deployment-configured exclusion list for
+  everything that is not subject matter. Both lists are resolved and validated at
+  startup; the exclusion wins over the allowlist.
+- **Two read-only tools only.** `vault_read` and `vault_search` are the only server
+  capabilities composed. There is no shell, no write tool and no host capability,
+  so a model that asks for one has nothing to call.
+- **Measured in the real client on both routes**: identity, current focus and
+  conversation continuity answered from that export, and one read-only device tool
+  still executed **locally on the client**. The direct route was measured first;
+  the proxy route was measured with its own separate custom provider and its own
+  separate virtual key, and no existing Bifrost object was changed.
+
+Explicitly **not** reached, and therefore not claimed as the phase-5 exit:
+
+- **no write path** — the companion cannot change the knowledge base, a task
+  system or anything on a host; writes stay with the existing review and approval
+  paths, unimplemented here;
+- **no host broker and no node identity** — nothing like "run this on node X"
+  exists;
+- **no task store, no task owner and no one-owner-per-task rule**, hence no
+  explicitly approved cross-node task with a traceable owner;
+- **no automatic reconciliation** — the export is a *snapshot*. Answers reflect
+  the last export, not a live checkout, so refreshing it is an operator duty and
+  staleness between two exports is expected rather than a defect;
+- **no memory merge and no second event or task store.**
+
+The exit criterion — "answer from current canonical knowledge and perform one
+explicitly approved cross-node task with a traceable owner" — is therefore half
+met: the read-only half is measured in a real deployment, the task half has not
+started. The open operational duties are listed in
+[the deployment runbook](deployment.md#a-second-separate-installation-for-a-companion)
+and, in short, in [the README](../README.md#status).
 
 ## Later, only with measured need
 

@@ -13,6 +13,13 @@ out of the repository, promised nowhere), **measured** (this run), **not measure
 (a gap, not a fact). Bifrost is the preferred front door, not a dependency: the
 direct route stays supported.
 
+Measured twice in two independent configurations: the development service described
+in section 5.1, and a **second, isolated companion deployment** with its own custom
+provider and its own virtual key while every existing object stayed as it was
+(section 5.5). Two separate configurations are the point — a second provider and a
+second virtual key are how one client can reach two deployments without sharing a
+credential or a routing rule.
+
 ## 1. Route and three credentials
 
 ```text
@@ -202,6 +209,32 @@ lost tool-call fragments or ids, a rewritten `finish_reason`, a retried
 non-idempotent turn — puts the direct private route back in front and keeps Bifrost
 out until its behaviour or configuration changes. Nothing in 5.2 required a gateway
 change, and none was made.
+
+### 5.5 A second, isolated provider and virtual key (companion deployment)
+
+Measured 2026-11-30, generic by construction: the configuration is the one in
+section 3, created from scratch for a second, separate gateway deployment. Two
+providers and two virtual keys now exist side by side; no existing provider, model
+default, routing rule or client entry was modified, and neither key can reach the
+other deployment.
+
+What behaved as expected: model discovery per provider, non-streaming and streamed
+text, and the vault-backed answers of that deployment, all through the same client.
+
+**Two separate findings worth recording**, because both fail quietly rather than
+loudly, and because they sit on two *different* objects:
+
+| Object | Symptom | What resolved it |
+|---|---|---|
+| the **provider key** (`GET /api/providers/<provider>/keys`) | The provider itself was reachable and its stored key was the right one, but that key carried the status `list_models_failed`. | A `PUT` on `/api/providers/<provider>/keys/<provider-key-id>` with the **same** configuration and a reachable upstream re-ran validation and set the provider key's status to `success`. Nothing about the key value changed — only the stored status was stale. |
+| the **virtual key**'s `provider_configs` entry | Inference did not work even with a healthy provider key: with `allow_all_keys` false and an empty `keys` list, the entry did not point at any provider key, so the request had no credential to use. | The entry needed the **existing provider-key id** spelled out. The wildcard belongs to a different field (`key_ids` in the governance block) and did not substitute for it. Only after that did inference run. |
+
+The two are independent: refreshing the provider key fixed its reported status and
+says nothing about the virtual key, and adding the provider-key id to the virtual
+key did not touch the provider key's status. Neither finding required a gateway
+change, and neither changed a default: the existing development provider kept its
+own virtual key and its own limits throughout. Section 4's rules applied unchanged —
+no key value, provider label, host address or port is recorded here.
 
 ## 6. Remaining questions
 
