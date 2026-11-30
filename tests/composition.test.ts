@@ -5,9 +5,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RUNTIME_ENV, RUNTIMES, composeGateway, parseRuntimeKind, startupMessage } from "../src/composition.ts";
-import { PI_PROVIDER_ENV } from "../src/runtimes/pi-provider.ts";
+import {
+  DEFAULT_SERVER_TOOL_BUDGET_BYTES,
+  RUNTIME_ENV,
+  RUNTIMES,
+  VAULT_ENV,
+  composeGateway,
+  parseRuntimeKind,
+  startupMessage,
+} from "../src/composition.ts";
+import {
+  MAX_SYSTEM_PROMPT_BYTES,
+  PI_PROVIDER_ENV,
+  SYSTEM_PROMPT_FILE_ENV,
+  readSystemPromptFile,
+} from "../src/runtimes/pi-provider.ts";
 import { tempStore } from "./pi-upstream.ts";
 
 const TOKEN = "gateway-token-for-tests";
@@ -158,4 +173,205 @@ test("a failed start exits with the variable name only, without a stack", () => 
   assert.match(incompleteProvider.stderr, /Missing Pi provider configuration/);
   assert.match(incompleteProvider.stderr, /PI_MODEL_ID/);
   assert.equal(incompleteProvider.stderr.includes("token-that-must-not-be-printed"), false);
+});
+
+/* ------------------------------------------------------------------------- *
+ * Deployment prompt and the read-only vault adapter.
+ *
+ * Both are deployment configuration: a file path and a directory allowlist the
+ * operator owns. Nothing about either is derived, defaults, or printed.
+ * ------------------------------------------------------------------------- */
+
+function workspace(): string {
+  return tempStore();
+}
+
+function promptFile(content: string): string {
+  const dir = workspace();
+  const file = join(dir, "system-prompt.md");
+  writeFileSync(file, content);
+  return file;
+}
+
+test("a prompt file replaces the inline prompt", () => {
+  const file = promptFile("Zeile eins.\n\nZeile zwei.\n");
+  const composed = composeGateway(
+    piEnv({ [PI_PROVIDER_ENV.systemPrompt]: undefined, [SYSTEM_PROMPT_FILE_ENV]: file }),
+  );
+
+  assert.equal(composed.runtime, "pi");
+  assert.equal(readSystemPromptFile(file), "Zeile eins.\n\nZeile zwei.\n");
+});
+
+test("the two prompt sources are mutually exclusive", () => {
+  const file = promptFile("Eine Zeile.\n");
+
+  assert.throws(
+    () => composeGateway(piEnv({ [SYSTEM_PROMPT_FILE_ENV]: file })),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes(PI_PROVIDER_ENV.systemPrompt) &&
+      error.message.includes(SYSTEM_PROMPT_FILE_ENV) &&
+      !error.message.includes("Eine Zeile."),
+    "both set must be refused by name",
+  );
+
+  assert.throws(
+    () => composeGateway(piEnv({ [PI_PROVIDER_ENV.systemPrompt]: undefined })),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes(PI_PROVIDER_ENV.systemPrompt) &&
+      error.message.includes(SYSTEM_PROMPT_FILE_ENV),
+    "neither set must be refused by name",
+  );
+});
+
+test("a prompt file is validated without echoing its path or content", () => {
+  const missing = join(workspace(), "no-such-prompt.md");
+  assert.throws(
+    () => composeGateway(piEnv({ [PI_PROVIDER_ENV.systemPrompt]: undefined, [SYSTEM_PROMPT_FILE_ENV]: missing })),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, new RegExp(SYSTEM_PROMPT_FILE_ENV));
+      assert.equal(error.message.includes(missing), false, "no absolute path in a startup error");
+      return true;
+    },
+  );
+
+  const empty = promptFile("   \n\n");
+  assert.throws(
+    () => composeGateway(piEnv({ [PI_PROVIDER_ENV.systemPrompt]: undefined, [SYSTEM_PROMPT_FILE_ENV]: empty })),
+    /prompt/i,
+  );
+
+  const oversized = promptFile("p".repeat(MAX_SYSTEM_PROMPT_BYTES + 1));
+  assert.throws(
+    () => composeGateway(piEnv({ [PI_PROVIDER_ENV.systemPrompt]: undefined, [SYSTEM_PROMPT_FILE_ENV]: oversized })),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message.includes("pppp"), false, "never the content");
+      assert.equal(error.message.includes(oversized), false, "never the path");
+      return true;
+    },
+  );
+});
+
+function vaultEnv(overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  const dir = workspace();
+  mkdirSync(join(dir, "notes"), { recursive: true });
+  writeFileSync(join(dir, "notes", "a.md"), "Eine Notiz.\n");
+  writeFileSync(join(dir, "notes", "b.md"), "Noch eine Notiz.\n");
+  return piEnv({ [VAULT_ENV.root]: dir, [VAULT_ENV.allow]: "notes", ...overrides });
+}
+
+test("vault tools are composed only with their allowlist and reserve their names", () => {
+  const composed = composeGateway(vaultEnv());
+
+  assert.equal(composed.runtime, "pi");
+  assert.deepEqual(composed.config.serverToolNames, ["vault_read", "vault_search"]);
+
+  const withoutVault = composeGateway(piEnv());
+  assert.equal(withoutVault.config.serverToolNames, undefined, "no deployment-wide default");
+  assert.deepEqual(withoutVault.config.serverToolNames ?? [], []);
+});
+
+test("vault configuration is fail-closed and names variables, never paths", () => {
+  const root = vaultEnv()[VAULT_ENV.root]!;
+
+  const cases: [string, Record<string, string | undefined>][] = [
+    ["allow without root", piEnv({ [VAULT_ENV.allow]: "notes" })],
+    ["root without allow", vaultEnv({ [VAULT_ENV.allow]: undefined })],
+    ["empty allowlist", vaultEnv({ [VAULT_ENV.allow]: " , , " })],
+    ["allow outside the root", vaultEnv({ [VAULT_ENV.allow]: "../etc" })],
+    ["allow that does not exist", vaultEnv({ [VAULT_ENV.allow]: "missing" })],
+    ["absolute allow entry", vaultEnv({ [VAULT_ENV.allow]: "/etc" })],
+  ];
+
+  for (const [label, env] of cases) {
+    assert.throws(
+      () => composeGateway(env),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message.includes(root), false, `no path in the error for ${label}`);
+        return true;
+      },
+      label,
+    );
+  }
+});
+
+test("vault tools need a runtime that can execute server tools", () => {
+  assert.throws(
+    () => composeGateway({ ...vaultEnv(), [RUNTIME_ENV]: "fake" }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes(RUNTIME_ENV) &&
+      error.message.includes(VAULT_ENV.root),
+    "a fake deployment cannot host vault tools",
+  );
+});
+
+test("the default server tool budget is 64 KiB and can only be lowered explicitly", () => {
+  assert.equal(DEFAULT_SERVER_TOOL_BUDGET_BYTES, 64 * 1024);
+
+  assert.throws(
+    () => composeGateway(vaultEnv({ [VAULT_ENV.serverToolBudgetBytes]: "0" })),
+    (error: unknown) => error instanceof Error && error.message.includes(VAULT_ENV.serverToolBudgetBytes),
+  );
+  assert.doesNotThrow(() => composeGateway(vaultEnv({ [VAULT_ENV.serverToolBudgetBytes]: "4096" })));
+});
+
+/* ------------------------------------------------------------------------- *
+ * Embedding-supplied server tools.
+ *
+ * A deployment that adds its own server tools must be able to compose them with
+ * the adapter's tools, and a duplicated name is a startup error: two owners for
+ * one tool name is exactly the ambiguity the request path refuses.
+ * ------------------------------------------------------------------------- */
+
+function embeddingTool(name: string) {
+  return {
+    name,
+    description: "Deployment-owned tool.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    execute: async () => "{}",
+  };
+}
+
+test("an embedding tool colliding with a vault tool is refused at startup", () => {
+  for (const name of ["vault_read", "vault_search"]) {
+    assert.throws(
+      () => composeGateway(vaultEnv(), { serverTools: [embeddingTool(name)] }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(name) &&
+        /twice|duplicate|unique/i.test(error.message) &&
+        !error.message.includes(join("vault", "notes")),
+      `${name} must be refused before the runtime is built`,
+    );
+  }
+
+  assert.throws(
+    () => composeGateway(vaultEnv(), { serverTools: [embeddingTool("task_read"), embeddingTool("task_read")] }),
+    (error: unknown) => error instanceof Error && error.message.includes("task_read"),
+    "a duplicate inside the embedding list is refused too",
+  );
+});
+
+test("embedding tools are composed, reserved and named on the config", () => {
+  const composed = composeGateway(vaultEnv(), { serverTools: [embeddingTool("task_read")] });
+
+  assert.equal(composed.runtime, "pi");
+  assert.deepEqual(composed.config.serverToolNames, ["task_read", "vault_read", "vault_search"]);
+
+  const withoutVault = composeGateway(piEnv(), { serverTools: [embeddingTool("task_read")] });
+  assert.deepEqual(withoutVault.config.serverToolNames, ["task_read"]);
+});
+
+test("embedding tools need a runtime that can execute them", () => {
+  assert.throws(
+    () => composeGateway({ AGENT_GATEWAY_TOKEN: TOKEN }, { serverTools: [embeddingTool("task_read")] }),
+    (error: unknown) =>
+      error instanceof Error && error.message.includes(RUNTIME_ENV) && error.message.includes("server tool"),
+  );
 });

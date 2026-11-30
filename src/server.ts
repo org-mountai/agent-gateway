@@ -7,6 +7,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { authenticate, type Principal } from "./auth.ts";
 import { parseChatRequest, type ChatRequest } from "./chat/request.ts";
+import type { ClientToolDefinition } from "./runtime.ts";
 import { toCompletion, newCompletionId } from "./chat/json.ts";
 import { writeSseRecording, writeSseStream, type SseRecording } from "./chat/sse.ts";
 import { toolResultIds, toolResultMismatch, validateToolResults } from "./chat/pending.ts";
@@ -154,6 +155,10 @@ async function handleCompletion(
   if (!model) {
     throw new GatewayError(404, "not_found_error", "model_not_found", `Model "${chat.model}" is not available.`, "model");
   }
+
+  // Before idempotency and before any runtime work: an ambiguous owner is a
+  // request error, not a server failure discovered halfway through a turn.
+  assertNoServerToolCollision(chat.clientTools, runtime.config.serverToolNames);
 
   const requestId = boundedHeader(request, "x-agent-request-id") ?? newRequestId();
   const requestedConversationId = boundedHeader(request, "x-agent-conversation-id");
@@ -362,6 +367,30 @@ async function runCompletion(input: CompletionInput): Promise<void> {
   } finally {
     clearTimeout(timer);
     lease.release();
+  }
+}
+
+/**
+ * Refuses a client tool that would share its name with a server tool.
+ *
+ * Only the colliding name is echoed — the client sent it, so it learns nothing
+ * new — and the parameter points at the exact entry the client can fix.
+ */
+function assertNoServerToolCollision(
+  clientTools: readonly ClientToolDefinition[],
+  reserved: readonly string[] | undefined,
+): void {
+  if (reserved === undefined || reserved.length === 0) return;
+  const names = new Set(reserved);
+  for (const [index, tool] of clientTools.entries()) {
+    if (!names.has(tool.name)) continue;
+    throw new GatewayError(
+      400,
+      "invalid_request_error",
+      "tool_name_conflict",
+      `Tool name "${tool.name}" is reserved by the server.`,
+      `tools[${index}].function.name`,
+    );
   }
 }
 

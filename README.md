@@ -22,7 +22,10 @@ the gateway core. A deployment supplies those through configuration and plugins.
 **Phases 1–4 complete, phases 3–4 for one real upstream only.** Phase 4 was
 accepted in the real Open Minis client on both routes — directly and through
 Bifrost — including conversation continuity, cancellation and reconnect. Phase 5
-is not started. A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
+has its first code slice: a file-based server prompt, a read-only knowledge-root
+adapter (`vault_read`, `vault_search`) with a realpath-enforced allowlist, and a
+per-turn byte budget for server tool results. None of that has run against a real
+deployment yet. A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
 and `POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs
 the deterministic fake runtime; a real model is composed only with
 `AGENT_GATEWAY_RUNTIME=pi`.
@@ -61,16 +64,20 @@ model with no price, so rate limits — not budgets — are the enforced bound. 
 [the Bifrost notes](docs/integrations/bifrost.md).
 
 ```sh
-npm test             # 105 contract tests, node:test
+npm test             # 141 contract tests, node:test
 npm run typecheck
 ```
 
 A real upstream is composed explicitly, never by default:
 `AGENT_GATEWAY_RUNTIME=pi` plus `src/runtimes/pi-provider.ts`, which takes model
 id, base URL, credential, `storeDir` and the system prompt as options (see
-`.env.example`). It performs no credential, settings or catalog discovery, never
-prints a value, and refuses to start if the gateway credential equals the
-upstream key. See [the architecture](docs/architecture.md),
+`.env.example`). The prompt is either one inline line or a file read once at
+startup — exactly one of the two. An optional read-only knowledge root adds two
+server tools (`vault_read`, `vault_search`) behind a relative allowlist and a
+per-turn byte budget for tool results; without those variables the composed
+runtime is unchanged. Composition performs no credential, settings or catalog
+discovery, never prints a value, and refuses to start if the gateway credential
+equals the upstream key. See [the architecture](docs/architecture.md),
 [the implementation plan](docs/plan.md) and
 [the implementation notes](docs/implementation-notes.md).
 
@@ -176,11 +183,16 @@ src/
   composition.ts    development composition: fake by default, `pi` on request
   main.ts           entrypoint
   server.ts         HTTP routing, auth, request lifecycle, JSON/SSE dispatch
-  runtime.ts        the AgentRuntime / RuntimeConversation boundary
+  runtime.ts        the AgentRuntime / RuntimeConversation boundary, server tool
+                    contract and per-turn result budget
+  bytes.ts          UTF-8 byte counting and code-point-safe truncation
+  adapters/
+    vault.ts        read-only knowledge root as two server tools, allowlist by
+                    real path, no write and no shell capability
   runtimes/
     fake.ts         deterministic runtime, the executable protocol spec
     pi.ts           Pi adapter: native session per conversation, client-tool
-                    suspension, compaction
+                    suspension, server tools, compaction
     pi-provider.ts  explicit composition for a real OpenAI-chat endpoint
 client/
   reference-client.ts  standalone client with its own tool loop, record, replay

@@ -32,6 +32,14 @@ export interface GatewayConfig {
    * conversations; the adapter owns per-conversation sessions.
    */
   runtime: AgentRuntime;
+  /**
+   * Names of the server tools this deployment executes.
+   *
+   * The request path uses them to refuse a client tool with the same name before
+   * any runtime work starts: tool ownership must never be ambiguous. Absent means
+   * "this deployment runs no server tools".
+   */
+  serverToolNames?: readonly string[];
   /** Overrides for the enforced caps; defaults from `src/limits.ts`. */
   limits?: Partial<GatewayLimits>;
 }

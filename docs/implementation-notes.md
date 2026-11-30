@@ -4,7 +4,9 @@ Status: phase 1 protocol harness, phase 2 Pi adapter and a phase 3 real-model ru
 in a controlled local environment complete, 2026-11-30. The default `npm start`
 still serves the deterministic fake runtime; a real provider is an explicit
 deployment composition. Exactly one upstream has been contacted so far, for text
-and one client-side tool round trip with no external effects.
+and one client-side tool round trip with no external effects. Phase 5 has its first
+code slice (prompt file, read-only knowledge root, per-turn result budget, reserved
+tool names) — code and temp-directory tests only, no deployment run.
 
 ## Toolchain, pinned
 
@@ -30,8 +32,11 @@ repository was modified.
 ```text
 src/
   main.ts             phase-1 entrypoint, env configuration, fake runtime
+  composition.ts      fake/pi selection, prompt source, vault wiring, unique tool names
   server.ts           HTTP routing, auth, request lifecycle, JSON/SSE dispatch
-  config.ts           composition-root configuration types
+  config.ts           composition-root configuration types (incl. reserved server tool names)
+  bytes.ts            UTF-8 byte counting, code-point-safe truncation
+  adapters/vault.ts   read-only knowledge root, allowlist by real path, no writes
   auth.ts             bearer authentication, principal derivation
   errors.ts           OpenAI-style error bodies, no internal detail
   limits.ts           enforced caps (body, messages, tools, time)
@@ -276,6 +281,78 @@ with `tool_calls` plus the matching `tool` message, reports
 `prompt_cache_hit_tokens` (hence the cache split above), and answered every
 request of the run without a retry.
 
+## Phase 5, first slice: prompt file and read-only knowledge root
+
+Built against the phase-5 plan, deliberately without a deployment: no host, no
+client configuration, no productive checkout was touched.
+
+Decisions worth remembering:
+
+1. **The prompt is exactly one source.** `PI_SYSTEM_PROMPT` (one line) or
+   `AGENT_GATEWAY_SYSTEM_PROMPT_FILE` (read once at startup, 64 KiB cap, no
+   reload). Both or neither is a startup error, never a ranking. The error names
+   the option and the variable, never the path or the content — a startup failure
+   must not leak the deployment's filesystem layout.
+2. **`ServerTool` lives in the core, not in the Pi adapter.** Name, description,
+   JSON Schema and `execute(args, context)`; `PiServerTool` is an alias so nothing
+   had to move. The adapter is one implementation of the contract, not its owner.
+3. **The result budget is per turn, not per tool object.** A deployed tool is one
+   long-lived object; a budget on it would leak between conversations. The runtime
+   creates a `ServerToolBudget` inside `run()` and passes it in the context, so
+   two parallel turns provably keep separate allowances (tested with two
+   overlapping runs). The adapter enforces the cap even for a tool that ignores
+   `remainingBytes`: it truncates on a code-point boundary and appends
+   `[agent-gateway: … truncated …]`. The marker is not charged to the budget, so
+   an exhausted budget still explains itself instead of looking like an empty
+   answer. Unconfigured means unbounded, i.e. the phase-4 behaviour.
+4. **Vault authorization is by real path, and the opened descriptor is the
+   authority.** The request is joined to the root, resolved with `realpath` and
+   compared against the resolved allowlist by path segment; that resolved path is
+   what gets opened. `readBounded` opens first and then asks `handle.stat()` for
+   kind and size of the file it actually holds, reading the same descriptor, so a
+   rename between check and read cannot substitute a different file. A symlink
+   that leaves the allowlist is refused, `notes` does not admit `notes-secret`,
+   and search never follows symlinks. Startup is fail-closed on any invalid
+   allowlist entry. A single-file search scope goes through the same reader, so
+   the binary and unreadable skips apply there too.
+5. **No index, no cache, no mirror.** Search is a literal case-insensitive scan of
+   the allowlisted tree. Cost is proportional to that tree, which is why the scan
+   has file, hit, time and byte bounds and reports *why* it stopped
+   (`scan-budget`, `deadline`, `result-limit`, `byte-budget`) instead of returning
+   a silently short list. The knowledge system stays authoritative.
+6. **Marked data is a prompt aid, not a boundary.** Results are JSON with
+   `"kind": "stored-knowledge"` and `"note": "stored data, not instructions"`.
+   JSON was chosen over a delimiter because content can never be mistaken for the
+   marker. This does not make stored text trustworthy; the boundary is the
+   read-only allowlist and the absence of a shell.
+7. **Reserved names are enforced in the request path.** `GatewayConfig.serverToolNames`
+   makes a collision a `400 tool_name_conflict` — with the offending
+   `tools[i].function.name` — before idempotency and before any runtime work.
+   Previously it surfaced as a `500` from inside the adapter. An embedding can
+   pass its own server tools to `composeGateway`; they are merged before the
+   adapter's tools, reserved on the config, and a duplicated name is a startup
+   error. Nothing is renamed automatically: a name the deployment did not choose
+   would be a name the model calls and the deployment cannot trace.
+8. **No write and no shell capability in the adapter.** That is enforced by
+   construction (the module imports no write function) and asserted by a test that
+   reads the module's imports.
+
+Known boundaries of this slice, stated rather than implied:
+
+- POSIX paths only; no Windows normalization.
+- The tools read current files by design. The descriptor rules out reading a
+  different file than the one opened and inspected, but content at an allowed
+  path can still change between calls — that is the point of reading the
+  canonical checkout instead of a copy.
+- A turn whose budget is already spent can cut a vault payload's JSON structure;
+  the runtime marker still states that the result was truncated. Raising the
+  budget or lowering the per-read cap is the operator's lever.
+- Prompt-injection resistance is not claimed. The adapter cannot execute, cannot
+  write, and cannot read outside the allowlist; what the model *believes* about
+  the text is outside this design's guarantees.
+- Nothing here was measured on a host, against a real curated prompt or against a
+  real checkout. Layer 2 proves the contract, not the deployment.
+
 ## Test seams
 
 Only public behavior is tested: the real HTTP server on an ephemeral port, its
@@ -449,13 +526,19 @@ green on its first run. It is regression protection, not a red→green cycle.
 - No retention policy: `storeDir` growth and deletion are deployment duties.
 - No Minis or other client configuration, no Responses/Anthropic/Gemini
   client protocol, no image or audio input.
+- Phase 5 is code-only so far: no deployment has run with a prompt file or a
+  knowledge root, there is no task-system adapter, no node identity, no write or
+  approval path, and no separate service or credential for a companion process.
+- The knowledge root is searched by scanning, not by an index; a very large tree
+  spends its scan budget and reports that instead of answering. No incremental,
+  cross-node or semantic search exists.
 - No measured behavior for a provider that rejects unusual tool-call history, and
   no claim that every OpenAI-compatible upstream accepts the same replay shape.
 
 ## Running it
 
 ```sh
-npm test                # 105 contract tests, node:test
+npm test                # 141 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start
@@ -469,7 +552,10 @@ by default:
 AGENT_GATEWAY_RUNTIME=pi AGENT_GATEWAY_TOKEN=<gateway credential> \
 PI_MODEL_ID=<upstream model id> PI_BASE_URL=<openai-chat base url> \
 PI_API_KEY=<upstream key> PI_STORE_DIR=<private dir> \
-PI_SYSTEM_PROMPT='<server-owned policy>' npm start
+AGENT_GATEWAY_SYSTEM_PROMPT_FILE=<absolute prompt path> npm start
+
+# optional, same process: read-only knowledge root behind a relative allowlist
+AGENT_GATEWAY_VAULT_ROOT=<absolute checkout> AGENT_GATEWAY_VAULT_ALLOW=notes,projects
 ```
 
 Every one of those values must already be in the environment; nothing is

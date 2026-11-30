@@ -25,6 +25,7 @@ import {
   sessionEntryToContextMessages,
   shouldCompact,
 } from "@earendil-works/pi-coding-agent";
+import { ServerToolBudget } from "../runtime.ts";
 import type {
   AgentRuntime,
   ClientToolCall,
@@ -37,17 +38,18 @@ import type {
   RuntimeInput,
   RuntimeMessage,
   RuntimeToolChoice,
+  ServerTool,
   Usage,
 } from "../runtime.ts";
+import { truncateUtf8, utf8Bytes } from "../bytes.ts";
 
-/** A tool the deployment owns. Registered explicitly; never discovered. */
-export interface PiServerTool {
-  name: string;
-  description: string;
-  parameters: object;
-  /** Runs on the server under the deployment's policy. Returned text goes to the model. */
-  execute: (args: Record<string, unknown>, signal: AbortSignal) => Promise<string>;
-}
+/**
+ * A tool the deployment owns. Registered explicitly; never discovered.
+ *
+ * The shape is runtime-neutral (`ServerTool` in the core interface); the alias
+ * stays so existing compositions and tests keep one name for it.
+ */
+export type PiServerTool = ServerTool;
 
 export interface PiRuntimeOptions {
   /** Logical model resolved by the deployment; the adapter never picks one itself. */
@@ -74,6 +76,14 @@ export interface PiRuntimeOptions {
    * per request instead of guessing which owner meant it.
    */
   serverTools?: PiServerTool[];
+  /**
+   * Byte budget for server tool results in one turn. Absent means unbounded,
+   * which is the pre-phase-5 behaviour for deployments without stored-data tools.
+   *
+   * The budget is created per turn, not per tool object: it can never leak from
+   * one conversation into another.
+   */
+  serverToolBudgetBytes?: number;
   /**
    * Compaction policy, applied at the start of a turn without a pending call.
    * Defaults to Pi's `DEFAULT_COMPACTION_SETTINGS`; never read from Pi settings.
@@ -182,8 +192,41 @@ function schemaOf(tool: ClientToolDefinition): object {
   return typeof parameters === "object" && parameters !== null ? parameters : { type: "object", properties: {} };
 }
 
+/**
+ * What the model is told when the turn's budget cannot hold a whole result.
+ *
+ * Metadata, not tool data: the marker itself is not charged to the budget, so an
+ * exhausted budget still explains itself instead of looking like an empty answer.
+ * The wording deliberately speaks about the gateway, never about the tool.
+ */
+function truncationMarker(limitBytes: number, producedBytes: number): string {
+  return (
+    `\n[agent-gateway: this server tool result was truncated because the per-turn server tool result budget ` +
+    `of ${limitBytes} bytes is exhausted (the tool produced ${producedBytes} bytes).]`
+  );
+}
+
+/**
+ * Charges a server tool result to the turn budget and cuts it on a code point
+ * boundary when it does not fit.
+ *
+ * A tool that reads `context.budget.remainingBytes` sizes its own answer and is
+ * normally never cut here. This is the enforcement for tools that do not, so the
+ * budget holds even for a third-party adapter.
+ */
+export function applyServerToolBudget(text: string, budget: ServerToolBudget): string {
+  const produced = utf8Bytes(text);
+  if (produced <= budget.remainingBytes) {
+    budget.take(produced);
+    return text;
+  }
+  const data = truncateUtf8(text, budget.remainingBytes);
+  budget.take(utf8Bytes(data));
+  return `${data}${truncationMarker(budget.limitBytes, produced)}`;
+}
+
 /** A server tool Pi may execute; its lifecycle is reported to the core. */
-function toServerPiTool(tool: PiServerTool, queue: EventQueue): AgentTool {
+function toServerPiTool(tool: PiServerTool, queue: EventQueue, budget: ServerToolBudget): AgentTool {
   return {
     name: tool.name,
     label: tool.name,
@@ -192,9 +235,12 @@ function toServerPiTool(tool: PiServerTool, queue: EventQueue): AgentTool {
     async execute(callId, args, signal) {
       queue.push({ type: "server_tool.started", callId, name: tool.name });
       try {
-        const text = await tool.execute(args as Record<string, unknown>, signal ?? new AbortController().signal);
+        const produced = await tool.execute(args as Record<string, unknown>, {
+          signal: signal ?? new AbortController().signal,
+          budget,
+        });
         queue.push({ type: "server_tool.finished", callId, name: tool.name, isError: false });
-        return { content: [{ type: "text", text }], details: undefined };
+        return { content: [{ type: "text", text: applyServerToolBudget(produced, budget) }], details: undefined };
       } catch (error) {
         queue.push({ type: "server_tool.finished", callId, name: tool.name, isError: true });
         throw error;
@@ -508,6 +554,13 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
     if (!Number.isInteger(value) || value < 0) throw new Error(`compaction.${key} must be a non-negative integer`);
   }
 
+  if (
+    options.serverToolBudgetBytes !== undefined &&
+    (!Number.isInteger(options.serverToolBudgetBytes) || options.serverToolBudgetBytes < 1)
+  ) {
+    throw new Error("serverToolBudgetBytes must be a positive integer.");
+  }
+
   const serverTools = new Map<string, PiServerTool>();
   for (const tool of options.serverTools ?? []) {
     if (serverTools.has(tool.name)) throw new Error(`duplicate server tool "${tool.name}"`);
@@ -679,12 +732,15 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
     const streamFn: StreamFn = (model, piContext, piOptions) =>
       options.streamFn(model, piContext, { ...piOptions, ...sampling });
 
+    // Per turn, not per runtime: two conversations never share a budget.
+    const toolBudget = new ServerToolBudget(options.serverToolBudgetBytes);
+
     const agent = new Agent({
       initialState: {
         systemPrompt: options.systemPrompt,
         model: options.model,
         tools: [
-          ...[...serverTools.values()].map((tool) => toServerPiTool(tool, queue)),
+          ...[...serverTools.values()].map((tool) => toServerPiTool(tool, queue, toolBudget)),
           ...input.clientTools.map(toPiTool),
         ],
         messages: context,

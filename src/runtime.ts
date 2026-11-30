@@ -4,6 +4,67 @@
  * protocol harness actually exercise in phase 1.
  */
 
+/** A tool the deployment owns and executes on the server. */
+export interface ServerTool {
+  name: string;
+  description: string;
+  /** JSON Schema for the arguments the model may pass. */
+  parameters: object;
+  /**
+   * Runs under the deployment's policy. The returned text goes to the model.
+   *
+   * The context carries the cancellation signal and the budget of the turn this
+   * call belongs to. A tool that knows how much room is left can size its own
+   * answer; the runtime still enforces the budget for a tool that does not.
+   */
+  execute(args: Record<string, unknown>, context: ServerToolContext): Promise<string>;
+}
+
+/**
+ * What a server tool may use while it runs. Created per turn, never shared:
+ * two conversations in flight cannot spend each other's budget.
+ */
+export interface ServerToolContext {
+  signal: AbortSignal;
+  budget: ServerToolBudget;
+}
+
+/**
+ * The byte budget for server tool results in one turn.
+ *
+ * It bounds what enters the model context, not how often a tool may run: a turn
+ * with an exhausted budget still executes its tools and reports every result —
+ * truncated, with an explicit marker, never silently dropped.
+ */
+export class ServerToolBudget {
+  /** `Infinity` means unbounded: a runtime composed without a budget keeps its old behaviour. */
+  readonly limitBytes: number;
+  usedBytes = 0;
+
+  constructor(limitBytes: number = Number.POSITIVE_INFINITY) {
+    if (Number.isNaN(limitBytes) || limitBytes <= 0) {
+      throw new Error("A server tool budget must be a positive number of bytes.");
+    }
+    this.limitBytes = limitBytes;
+  }
+
+  get remainingBytes(): number {
+    return Math.max(0, this.limitBytes - this.usedBytes);
+  }
+
+  /** Accounts `bytes`; returns how many of them fit into the remaining budget. */
+  take(bytes: number): number {
+    const granted = Math.max(0, Math.min(bytes, this.remainingBytes));
+    this.usedBytes += granted;
+    return granted;
+  }
+}
+
+/** A budget for a caller that has no runtime: tests, embeddings, other adapters. */
+export function createServerToolBudget(limitBytes?: number): ServerToolBudget {
+  return new ServerToolBudget(limitBytes);
+}
+
 /** A tool the client owns and executes. The gateway only ever forwards it. */
 export interface ClientToolDefinition {
   name: string;

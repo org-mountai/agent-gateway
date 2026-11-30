@@ -187,6 +187,31 @@ publish/review flow. No global automatic memory merge.
 **Exit:** the deployment can answer from current canonical knowledge and perform
 one explicitly approved cross-node task with a traceable owner.
 
+### Progress, first code slice (2026-11-30)
+
+Generic, deployment-neutral, and merged only with a green suite — no deployment,
+no host access and no client configuration were touched:
+
+- **Prompt from a file.** `AGENT_GATEWAY_SYSTEM_PROMPT_FILE` as the alternative to
+  the single-line `PI_SYSTEM_PROMPT`; exactly one of the two, read once at startup,
+  64 KiB cap, no reload, no path or content in errors.
+- **Read-only knowledge root.** `AGENT_GATEWAY_VAULT_ROOT` plus
+  `AGENT_GATEWAY_VAULT_ALLOW` compose `vault_read` and `vault_search` from
+  `src/adapters/vault.ts`. Allowlist by `realpath`, no write and no shell imports,
+  literal case-insensitive search, bounded by files, hits, time and bytes.
+- **Per-turn result budget.** 64 KiB by default when the vault is enabled, 32 KiB
+  per read; created per turn so concurrent conversations cannot spend each other's
+  allowance, with an explicit marker instead of silent loss.
+- **Reserved tool names.** A client tool colliding with a server tool is a
+  `400 tool_name_conflict` before the runtime starts, not a `500` from inside it.
+- **Unmarked territory.** No task system, no node identity, no write path, no
+  memory merge, no measured deployment run. The previous Minis provider and the
+  development unit are unchanged; a separate service, config and credential for
+  the companion remain a later step.
+
+Nothing above is evidence that phase 5 works in a deployment. The exit criterion
+still requires a real run against current canonical knowledge.
+
 ## Later, only with measured need
 
 - DSH adapter using the same protocol tests;

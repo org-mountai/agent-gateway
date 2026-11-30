@@ -5,7 +5,9 @@ proxy layer. Layer 4 covered text and one read-only device tool through the real
 Open Minis client on the direct route. Layer 4b repeated it through Bifrost, and
 the GUI cases — reopening a conversation, cancellation with repeated aborts, and
 reconnect — are green on both routes. Only reasoning aliases against an upstream
-that actually emits reasoning remain unexercised.
+that actually emits reasoning remain unexercised. The phase-5 slice (prompt file,
+read-only knowledge root, per-turn result budget, reserved tool names) is covered
+by layer 2 only: 141 contract tests, no real checkout and no deployment.
 
 ## Layers
 
@@ -65,10 +67,27 @@ never runs on the server.
 | a suspended call resumes after a rebuilt gateway **without** a conversation header | `tests/pi-http.test.ts` |
 | recovery never crosses principal or logical model; ambiguity and unknown ids refused | `tests/pi-http.test.ts` |
 | an idempotent replay of a recovered turn does not run the recovery twice | `tests/pi-http.test.ts` |
+| a server tool result over the per-turn budget is cut on a code point and marked; two concurrent turns keep separate budgets | `tests/server-tool-budget.test.ts` |
+| a client tool colliding with a reserved server tool name is a `400 tool_name_conflict` before the runtime runs | `tests/tool-collision.test.ts` |
+| the prompt is exactly one source: file or inline, capped, empty/unreadable/oversized refused by variable name | `tests/composition.test.ts` |
+| vault allowlist: traversal, absolute path, symlink escape, segment-prefix sibling, nested entries, binary and oversized files | `tests/vault-tools.test.ts` |
+| vault search is deterministic, literal and bounded, and reports why it stopped | `tests/vault-tools.test.ts` |
+| search matches case-insensitively across scripts and does not fold `ß` into `ss` | `tests/vault-tools.test.ts` |
+| a single allowlisted file scope keeps the binary and unreadable skip, neutral | `tests/vault-tools.test.ts` |
+| the reader opens first, then inspects and reads that descriptor; atomic replacement, size change and a path turned directory are handled | `tests/vault-tools.test.ts` |
+| vault adapter imports no write function and no shell | `tests/vault-tools.test.ts` |
+| an embedding server tool colliding with a vault tool name is a startup error; unique names are reserved on the config | `tests/composition.test.ts` |
 
 The fake upstream is Pi's own `fauxProvider`, so these run through the real agent
 loop, the real tool hooks and the real provider stream function. Only the model
 is scripted. None of this replaces layer 3.
+
+What layer 2 cannot show, and no test above claims: that a real checkout is
+readable under the service user's permissions and `ProtectSystem=strict`, that a
+real curated prompt produces the intended behaviour, that a real scan of a large
+tree stays inside its time budget, or that the model treats marked stored data as
+data. Those are layer-3-and-deployment observations on a host this repository does
+not touch.
 
 ## Layer 3: real upstream, no external effects
 

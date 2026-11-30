@@ -216,6 +216,28 @@ The client then returns the assistant tool-call message and one `role: "tool"`
 message for each result in the next request. The runtime resumes and may issue
 further client calls or final text.
 
+**Server tool names are reserved.** A deployment that executes its own tools
+declares their names to the gateway. A client tool with the same name is refused
+before the request reaches the runtime:
+
+```json
+{
+  "error": {
+    "message": "Tool name \"vault_read\" is reserved by the server.",
+    "type": "invalid_request_error",
+    "code": "tool_name_conflict",
+    "param": "tools[0].function.name"
+  }
+}
+```
+
+Only the name the client already sent is echoed; nothing about the server tool's
+arguments, results or configuration is disclosed. Server tool execution itself
+remains invisible on the wire: no server tool ever appears as a client `tool_call`,
+no result is reported, and a turn whose results were truncated to the
+deployment's per-turn budget still completes normally — the truncation marker is
+part of the model's context, not of the HTTP response.
+
 **Only the trailing block is the answer.** Tool results are validated as the
 maximal run of `role: "tool"` messages at the end of the transcript, and nothing
 else:
