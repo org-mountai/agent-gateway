@@ -1,7 +1,7 @@
 # Verification strategy
 
-Status: layers 1 and 2 implemented and green, 2026-11-30. Layers 3 and 4 have not
-been run.
+Status: layers 1–3 implemented and green for one upstream, 2026-11-30. Layer 4
+(Open Minis) and the proxy path have not been run.
 
 ## Layers
 
@@ -58,6 +58,39 @@ never runs on the server.
 The fake upstream is Pi's own `fauxProvider`, so these run through the real agent
 loop, the real tool hooks and the real provider stream function. Only the model
 is scripted. None of this replaces layer 3.
+
+## Layer 3: real upstream, no external effects
+
+Run on loopback only, with a fresh session store under `/tmp`, a gateway
+credential generated per process and kept in the shell, and the upstream key
+passed as `PI_API_KEY` from the environment (never echoed, logged or stored). The
+server-owned system prompt asks for very short answers and delegates local time
+questions to the client-side tool.
+
+Sequence:
+
+1. `GET /healthz` and `GET /v1/models`;
+2. non-streaming text with a small `max_tokens`;
+3. streamed text, recording frame count, delta count and time to first delta;
+4. one client tool call (`device_time`) suspended by the gateway;
+5. **stop the gateway, restart it with the same `storeDir` and a new gateway
+   credential**, then deliver the tool result for the old conversation id and
+   check that the answer uses the fixed value and does not repeat the call;
+6. two turns of ordinary history in one conversation;
+7. cancellation after the first streamed delta, then a normal request;
+8. idempotent replay of an identical body, and a conflicting reuse (must be
+   `409`);
+9. an unknown model id (must be `404`, no provider request).
+
+Record status codes, `finish_reason`, usage numbers, latencies, tool-call name and
+id length, and whether the fixed tool value came back. Do not record the
+credential, the upstream key or the raw provider payload. Latency from a single
+run is an observation, not a performance claim, and cost stays unknown while the
+model descriptor carries no prices.
+
+Evidence from the 2026-11-30 run, the fixed-value resume and the two defects it
+found, is summarised in
+[implementation notes](implementation-notes.md#phase-3-one-real-upstream-no-external-effects).
 
 ## Real-client safety rehearsal
 

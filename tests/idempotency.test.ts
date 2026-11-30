@@ -74,6 +74,14 @@ test("a streamed response is replayed from its recorded frames", async (t) => {
   assert.match(replayResponse.headers.get("content-type") ?? "", /^text\/event-stream/);
   assert.deepEqual(replayEvents, firstEvents);
   assert.equal(replayEvents.at(-1)?.data, "[DONE]");
+
+  // A replay must reproduce the terminating chunk including its usage report.
+  const terminated = JSON.parse(replayEvents.at(-2)?.data ?? "{}") as {
+    choices?: { finish_reason: string | null }[];
+    usage?: { prompt_tokens: number; total_tokens: number };
+  };
+  assert.notEqual(terminated.choices?.[0]?.finish_reason, null);
+  assert.equal(typeof terminated.usage?.prompt_tokens, "number");
   assert.equal(runtime.observations.runs.length, 1);
 });
 

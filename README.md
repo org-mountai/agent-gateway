@@ -19,26 +19,35 @@ the gateway core. A deployment supplies those through configuration and plugins.
 
 ## Status
 
-**Phase 1 and phase 2 complete; phase 3 not started.** A Node.js/TypeScript core
-serves `GET /healthz`, `GET /v1/models` and `POST /v1/chat/completions` (JSON and
-SSE). The default `npm start` still runs the deterministic fake runtime. A real
-Pi runtime with native session persistence and compaction exists and is proven
-against Pi's own faux upstream model.
+**Phases 1–3 verified, phase 3 for one real upstream only.** A
+Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models` and
+`POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs the
+deterministic fake runtime; a real model is composed only with
+`AGENT_GATEWAY_RUNTIME=pi`.
 
-Verified at the HTTP seam, without a real model: client tool suspension and
-resume with the same tool-call id, streaming and non-streaming, cancellation,
-step budget, server tools, native session resume after a gateway/runtime
-restart, and compaction. **No request has been sent to a real provider yet.**
+Verified at the HTTP seam against Pi's own faux upstream model: client tool
+suspension and resume with the same tool-call id, streaming and non-streaming,
+cancellation, step budget, server tools, native session resume after a
+gateway/runtime restart, and compaction. Verified once against a real model
+(DeepSeek's direct OpenAI-compatible endpoint, text and one client-side tool
+round trip, no external effects): JSON and SSE answers, a `device_time` call
+suspended by one gateway process and resumed by the next one on the same
+`storeDir`, history across turns, cancellation, idempotent replay and an
+unknown-model refusal. No other provider, no proxy and no client configuration
+was involved. Conversations and idempotency records live in one process; that is
+still not a production service.
 
 ```sh
-npm test             # 60 contract tests, node:test
+npm test             # 74 contract tests, node:test
 npm run typecheck
 ```
 
 A real upstream is composed explicitly, never by default:
-`src/runtimes/pi-provider.ts` takes model id, base URL, credential, `storeDir` and
-the system prompt as options (see `.env.example`). It performs no credential,
-settings or catalog discovery. See [the architecture](docs/architecture.md),
+`AGENT_GATEWAY_RUNTIME=pi` plus `src/runtimes/pi-provider.ts`, which takes model
+id, base URL, credential, `storeDir` and the system prompt as options (see
+`.env.example`). It performs no credential, settings or catalog discovery, never
+prints a value, and refuses to start if the gateway credential equals the
+upstream key. See [the architecture](docs/architecture.md),
 [the implementation plan](docs/plan.md) and
 [the implementation notes](docs/implementation-notes.md).
 
@@ -134,13 +143,24 @@ docs/
   architecture.md   responsibilities, runtime boundary and design decisions
   api-contract.md   proposed HTTP and client-tool contract
   plan.md           milestones, verification and deployment sequence
-  testing.md        protocol tests and the first real-client rehearsal
+  implementation-notes.md  pinned versions, decisions, measured behavior
+  testing.md        protocol tests and the phased verification layers
   integrations/
     open-minis.md   observed CLI capabilities and explicit setup procedure
+src/
+  composition.ts    development composition: fake by default, `pi` on request
+  main.ts           entrypoint
+  server.ts         HTTP routing, auth, request lifecycle, JSON/SSE dispatch
+  runtime.ts        the AgentRuntime / RuntimeConversation boundary
+  runtimes/
+    fake.ts         deterministic runtime, the executable protocol spec
+    pi.ts           Pi adapter: native session per conversation, client-tool
+                    suspension, compaction
+    pi-provider.ts  explicit composition for a real OpenAI-chat endpoint
+client/
+  reference-client.ts  standalone client with its own tool loop, record, replay
+tests/               contract tests at the HTTP seam, plus a faux upstream model
 ```
-
-Implementation directories will be added with the first executable milestone;
-there is no speculative package tree yet.
 
 ## License
 

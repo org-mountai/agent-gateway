@@ -70,6 +70,7 @@ export async function writeSseStream(
   sendChunk({ role: "assistant", content: "" });
   let toolIndex = 0;
   let completed = false;
+  let usage: unknown;
 
   try {
     for await (const event of events) {
@@ -93,10 +94,11 @@ export async function writeSseStream(
         });
         toolIndex += 1;
       } else if (event.type === "usage") {
-        // Held back for the terminating chunk.
+        // Held back: it rides on the terminating chunk, never on a chunk of its own.
+        usage = event.usage;
       } else if (event.type === "completed") {
         completed = true;
-        sendChunk({}, event.finishReason);
+        sendChunk({}, event.finishReason, usage);
       } else if (event.type === "failed") {
         throw new GatewayError(502, "server_error", event.error.code, event.error.message);
       }

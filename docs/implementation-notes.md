@@ -1,9 +1,10 @@
 # Implementation notes
 
-Status: phase 1 protocol harness and phase 2 Pi adapter complete, 2026-11-30.
-The default `npm start` still serves the deterministic fake runtime; a real
-provider is an explicit deployment composition. Phase 3 (a real model with no
-external effects) is the next step and has not been run.
+Status: phase 1 protocol harness, phase 2 Pi adapter and a phase 3 real-model run
+in a controlled local environment complete, 2026-11-30. The default `npm start`
+still serves the deterministic fake runtime; a real provider is an explicit
+deployment composition. Exactly one upstream has been contacted so far, for text
+and one client-side tool round trip with no external effects.
 
 ## Toolchain, pinned
 
@@ -207,6 +208,66 @@ Known boundaries this slice does not claim:
   omits `X-Agent-Conversation-Id` starts a different conversation per derived
   key and therefore cannot use native continuity.
 
+## Phase 3: one real upstream, no external effects
+
+Executed once, locally, on 2026-11-30 against DeepSeek's direct
+OpenAI-compatible endpoint (`https://api.deepseek.com`, model id
+`deepseek-chat`) on `127.0.0.1`. The runtime was composed with
+`AGENT_GATEWAY_RUNTIME=pi` and a fresh `storeDir` under `/tmp`; the gateway
+credential was generated per process and never written anywhere, and the upstream
+key came from the environment as `PI_API_KEY` and was never logged, echoed or
+stored. No server tool was offered, no other provider and no client or system
+configuration was touched.
+
+Proven in that run:
+
+- non-streaming text: `200`, `finish_reason=stop`, ~1.1 s, usage reported;
+- streamed text: 6 content deltas in 9 frames, first delta ~0.95 s, ~1.2 s total;
+- one client-owned `device_time` call suspended with
+  `finish_reason=tool_calls`, a 32-character call id, `{}` arguments and no
+  invented assistant text;
+- **restart:** the gateway process was stopped and restarted with the same
+  `storeDir` and a new gateway credential; the pending result for the old
+  conversation id produced the fixed test time
+  (`"Es ist 10:00 Uhr (Europe/Berlin)."`) without repeating the call. This is the
+  persistence case phase 2 could only show against the faux upstream;
+- ordinary history across two turns in one conversation (the model recalled a
+  number from the previous turn);
+- client cancellation after the first delta left the conversation usable;
+- an idempotent replay returned the recorded payload in 3 ms, and the same key
+  with a different body got `409 idempotency_conflict`;
+- an unknown model was refused locally with `404 model_not_found`, without a
+  provider request.
+
+The latency numbers are a single observation on one machine, not a benchmark.
+Cost is **not configured**: the model descriptor sets every price to zero and this
+repository has no price table, so usage is observable and money is unknown.
+
+Two findings from that run were fixed, not merely documented:
+
+1. **SSE usage.** `writeSseStream` held the `usage` event back "for the
+   terminating chunk" but then sent that chunk without it, so streamed responses
+   never reported usage. The event is now carried to the terminating chunk. A
+   contract test asserts it appears there and on no other chunk, and the
+   idempotent-replay test asserts the recorded frames still carry it.
+2. **Usage mapping.** Pi's `usage.input` is the *uncached* prompt share: its
+   parsers subtract both cache reads and cache writes from the provider's
+   `prompt_tokens`. Passing `input` straight through as `prompt_tokens`
+   under-reported the prompt and made `prompt_tokens + completion_tokens`
+   disagree with `total_tokens` whenever a provider reported cache hits.
+   `toGatewayUsage` now publishes `prompt_tokens = input + cacheRead +
+   cacheWrite` and `total_tokens = prompt_tokens + completion_tokens`, and the
+   adapter accumulates the four Pi counters over every provider request in one
+   turn instead of summing Pi's own `totalTokens`. The real run shows the effect:
+   the resumed turn now reports `prompt 377 / completion 13 / total 390` where the
+   old mapping reported `prompt 249 / total 390`.
+
+Measured behavior of that one endpoint, recorded because it is the only upstream
+contacted so far: it accepts a resumed transcript containing an assistant message
+with `tool_calls` plus the matching `tool` message, reports
+`prompt_cache_hit_tokens` (hence the cache split above), and answered every
+request of the run without a retry.
+
 ## Test seams
 
 Only public behavior is tested: the real HTTP server on an ephemeral port, its
@@ -268,8 +329,10 @@ green on its first run. It is regression protection, not a red→green cycle.
 
 ## Wire deviations from OpenAI, on purpose
 
-- `usage` travels on the terminating chunk instead of a separate usage chunk; the
-  `stream_options` request field is rejected.
+- `usage` travels on the terminating chunk, and only there, instead of on a
+  separate usage chunk; the `stream_options` request field is rejected.
+  `prompt_tokens` includes cached prompt tokens and
+  `total_tokens = prompt_tokens + completion_tokens`, as OpenAI clients expect.
 - A streamed client tool call is emitted as one complete `delta.tool_calls` entry
   per call. The runtime reports complete calls, so the gateway does not invent
   fragment boundaries. Argument assembly is still the client's job and is
@@ -283,10 +346,16 @@ green on its first run. It is regression protection, not a red→green cycle.
 
 ## Not implemented / remaining boundaries
 
-- No real provider handshake has been run. `src/runtimes/pi-provider.ts` builds
-  the runtime from explicit options, and only construction and failure modes are
-  tested; no request has left the machine. `npm start` still serves the fake
-  runtime and the real mode must be composed deliberately.
+- Only one upstream has been measured: DeepSeek's direct endpoint with the model
+  id `deepseek-chat`. Whether another OpenAI-chat-compatible provider accepts the
+  same resumed replay shape (assistant `tool_calls` plus the matching `tool`
+  message) is unverified.
+- `pi-ai` picks its OpenAI-compatibility profile from the model's provider name
+  and base URL. This adapter publishes `provider: "gateway"`, so the profile is
+  detected from the base URL; an endpoint on an unrecognised host gets the generic
+  profile and may need `model.compat` overrides, which are not exposed as an
+  option yet.
+- No price table. Usage is reported, cost is unknown, and no cost claim is made.
 - No multi-process coordination: conversation leases and idempotency records are
   per process, and two processes on one conversation key would corrupt the native
   session.
@@ -299,14 +368,29 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 60 contract tests, node:test
+npm test                # 74 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start
 ```
 
-The server prints one operational line and serves the fake runtime. With it
-running:
+Without `AGENT_GATEWAY_RUNTIME` the server prints one operational line and serves
+the fake runtime. A real model is composed explicitly and still binds to loopback
+by default:
+
+```sh
+AGENT_GATEWAY_RUNTIME=pi AGENT_GATEWAY_TOKEN=<gateway credential> \
+PI_MODEL_ID=<upstream model id> PI_BASE_URL=<openai-chat base url> \
+PI_API_KEY=<upstream key> PI_STORE_DIR=<private dir> \
+PI_SYSTEM_PROMPT='<server-owned policy>' npm start
+```
+
+Every one of those values must already be in the environment; nothing is
+discovered from files, settings or a catalog, and a failed start names the
+missing variable instead of printing a value. `AGENT_GATEWAY_TOKEN` must differ
+from `PI_API_KEY`. This is a development entrypoint, not a deployment recipe.
+
+With the fake runtime running:
 
 ```sh
 AGENT_GATEWAY_TOKEN=<credential> npm run client -- \

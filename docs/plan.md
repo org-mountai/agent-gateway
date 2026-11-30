@@ -1,7 +1,8 @@
 # Implementation plan
 
 Status: phase 0 complete, phase 1 implemented (protocol harness), phase 2
-implemented and proven against a fake upstream model, 2026-11-30
+implemented and proven against a fake upstream model, phase 3 executed once for
+one real upstream in a local development environment, 2026-11-30
 
 ## Guiding constraint
 
@@ -78,9 +79,23 @@ phase 3.
 
 ## Phase 3 — real model, no external effects
 
-Deploy only to a controlled development environment. Configure a logical
-`assistant` model and an explicitly allowed upstream provider. Keep content
-logging off; record only bounded operational metadata.
+Status: implemented and verified for one upstream (DeepSeek direct, model id
+`deepseek-chat`) on loopback with a fresh `/tmp` session store, 2026-11-30. The
+composition is `src/composition.ts` behind `AGENT_GATEWAY_RUNTIME=pi`; the
+default remains the fake runtime. Verified: JSON and SSE text, one client-side
+`device_time` round trip with a fixed value, resume of that call after a real
+gateway restart on the same `storeDir`, history across two turns, cancellation,
+idempotent replay with a conflicting reuse, and an unknown-model refusal. No
+server tool with external effect was offered and no client configuration was
+changed.
+
+Two defects found by that run were fixed: streamed responses never carried
+`usage`, and cache-hit prompt tokens were subtracted from `prompt_tokens`. See
+[implementation notes](implementation-notes.md#phase-3-one-real-upstream-no-external-effects).
+
+Exit note: the remaining phase-3 gaps are provider coverage (one endpoint
+measured), cost reporting (no price table) and multi-process durability, none of
+which block phase 4.
 
 Verify:
 

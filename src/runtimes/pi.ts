@@ -91,6 +91,40 @@ interface ResolvedCompaction {
 const SIDECAR_VERSION = 1;
 const CLIENT_TOOL_REASON = "client-owned tool forwarded to the caller";
 
+/** Pi's token counters, i.e. the subset of `AssistantMessage["usage"]` this mapping needs. */
+export interface PiUsageParts {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/** Accumulates Pi's counters across every provider request in one turn. */
+export function emptyUsageParts(): PiUsageParts {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+}
+
+/**
+ * OpenAI-compatible usage from Pi's split counters.
+ *
+ * Pi reports `input` as the *uncached* prompt share: its own parsers subtract
+ * both cache reads and cache writes from the provider's `prompt_tokens`. The
+ * wire fields are therefore additive: `prompt_tokens = input + cacheRead +
+ * cacheWrite` and `total_tokens = prompt_tokens + completion_tokens`.
+ *
+ * Pi's `totalTokens` is not reused: a provider that reports a different prompt
+ * count would make `prompt_tokens + completion_tokens` disagree with the total,
+ * and clients sum these fields.
+ */
+export function toGatewayUsage(parts: PiUsageParts): Usage {
+  const prompt = parts.input + parts.cacheRead + parts.cacheWrite;
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: parts.output,
+    total_tokens: prompt + parts.output,
+  };
+}
+
 const EMPTY_USAGE: AssistantMessage["usage"] = {
   input: 0,
   output: 0,
@@ -589,7 +623,7 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
     const context = activeManager.buildSessionContext().messages;
 
     const emittedCalls = new Set<string>();
-    const usage: Usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const usageParts = emptyUsageParts();
     let sawToolCalls = false;
     let stopReason = "stop" as AssistantMessage["stopReason"];
     let steps = 0;
@@ -655,9 +689,10 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
 
       const message = event.message;
       stopReason = message.stopReason;
-      usage.prompt_tokens += message.usage.input;
-      usage.completion_tokens += message.usage.output;
-      usage.total_tokens += message.usage.totalTokens;
+      usageParts.input += message.usage.input;
+      usageParts.output += message.usage.output;
+      usageParts.cacheRead += message.usage.cacheRead;
+      usageParts.cacheWrite += message.usage.cacheWrite;
       for (const block of message.content) {
         // Only client-owned calls leave the runtime. A server tool ran here, and
         // an unknown name is Pi's repair round, not a client request.
@@ -712,7 +747,7 @@ export function createPiRuntime(options: PiRuntimeOptions): AgentRuntime {
         // Only a successful turn reaches the native session. A failed or aborted
         // turn leaves no trace, so a client retry cannot duplicate it.
         recordTurn(activeManager, state, newMessages(agent, producedFrom), clientToolNames);
-        queue.push({ type: "usage", usage });
+        queue.push({ type: "usage", usage: toGatewayUsage(usageParts) });
         queue.push({
           type: "completed",
           finishReason: sawToolCalls ? "tool_calls" : stopReason === "length" ? "length" : "stop",

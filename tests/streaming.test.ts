@@ -67,4 +67,15 @@ test("POST /v1/chat/completions streams text deltas as SSE", async (t) => {
   const finishedChunks = chunks.filter((chunk) => chunk.choices[0]?.finish_reason !== null);
   assert.equal(finishedChunks.length, 1, "exactly one chunk terminates the stream");
   assert.equal(runtime.observations.runs.length, 1);
+
+  // Usage rides on the terminating chunk, and on no other chunk.
+  assert.deepEqual(
+    chunks.filter((chunk) => chunk.usage !== undefined).map((chunk) => chunk.id),
+    [last?.id],
+  );
+  const usage = last?.usage;
+  assert.equal(typeof usage?.prompt_tokens, "number");
+  assert.equal(typeof usage?.completion_tokens, "number");
+  assert.equal(usage?.prompt_tokens, 7, "the fake runtime reports its own prompt count");
+  assert.equal(usage?.total_tokens, usage.prompt_tokens + (usage?.completion_tokens ?? 0));
 });
