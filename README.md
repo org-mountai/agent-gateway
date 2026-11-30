@@ -44,8 +44,18 @@ the returned value while stating that the query executed client-side. Three real
 compatibility defects were found and fixed that way — the client's token-limit
 field name, `stream_options`, and tool results arriving without a conversation
 header (see [the API contract](docs/api-contract.md) and
-[the Open Minis notes](docs/integrations/open-minis.md)). A proxy in front of the
-gateway (Bifrost) has **not** been tested.
+[the Open Minis notes](docs/integrations/open-minis.md)).
+
+The Bifrost route was then measured once with the same client: a real text chat
+and one real device tool round trip ran through a custom OpenAI-base provider in
+front of this gateway, with the client holding only a least-privilege virtual key.
+Streaming, `[DONE]`, usage, tool-call ids and the resume **without** a conversation
+header all survived the proxy, and the normalised response shape was harmless for
+this client. `reasoning_effort` stayed inert. Not exercised there: reopening a
+chat, cancellation, reconnect, and reasoning aliases against an upstream that
+actually emits reasoning. Bifrost's cost is unknown for a logical model with no
+price, so rate limits — not budgets — are the enforced bound. See
+[the Bifrost notes](docs/integrations/bifrost.md).
 
 ```sh
 npm test             # 94 contract tests, node:test
@@ -158,7 +168,7 @@ docs/
   deployment.md     development service runbook: systemd, store, retention
   integrations/
     open-minis.md   observed CLI capabilities and explicit setup procedure
-    bifrost.md      proxy configuration surface and test plan, not yet run
+    bifrost.md      proxy configuration, measured run and open gaps
 src/
   composition.ts    development composition: fake by default, `pi` on request
   main.ts           entrypoint

@@ -3,8 +3,8 @@
 Status: phase 0 complete, phase 1 implemented (protocol harness), phase 2
 implemented and proven against a fake upstream model, phase 3 executed once for
 one real upstream in a local development environment, phase 4 exit reached with
-the real Open Minis client on the direct Tailnet path; the Bifrost route and
-phase 5 are open, 2026-11-30
+the real Open Minis client on the direct Tailnet path, and the Bifrost proxy route
+measured with the same client; phase 5 is open, 2026-11-30
 
 ## Guiding constraint
 
@@ -142,15 +142,24 @@ produced the three real compatibility fixes recorded in
 [the API contract](api-contract.md) and
 [the Open Minis notes](integrations/open-minis.md).
 
-Still open, as separate steps rather than part of this exit:
+**Item 6, the proxy exit, is reached — measured 2026-11-30.** A custom
+OpenAI-base provider in Bifrost sat in front of this service, the client held only
+a least-privilege virtual key, and a real conversation answered text and executed
+one device tool round trip through it. Streaming, `[DONE]`, usage, tool-call ids
+and the resume without a conversation header survived; Bifrost's normalised
+response shape was harmless for this client; `reasoning_effort` stayed inert. No
+gateway change was needed, and Bifrost's cost is unknown for a logical model with
+no price, so rate limits rather than budgets are the enforced bound. Bifrost was
+administered through its own surface; the deployed version was not recorded. The
+configuration, the no-transparency finding, the measured results and the open gaps
+are in [the Bifrost notes](integrations/bifrost.md).
 
-- **Bifrost** in front of the gateway, then the same text, streaming and tool
-  tests again (item 6 above) — not started; the configuration surface, the
-  no-transparency finding and the test sequence are prepared in
-  [the Bifrost notes](integrations/bifrost.md) and wait for a safe admin path to
-  an instance;
+Still open, as separate steps:
+
 - items 4 and 5 above: continuity after reopening the chat, cancellation and
-  reconnect behaviour through the real client UI.
+  reconnect behaviour through the real client UI — on either route;
+- reasoning aliases against an upstream that actually emits reasoning, which is the
+  one known client regression the proxy path could still trigger.
 
 ## Phase 5 — companion deployment adapter
 

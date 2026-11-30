@@ -1,15 +1,17 @@
 # Bifrost integration notes and test plan
 
-Status: documentation and source research only, 2026-11-30. Nothing was installed
-or measured: no Bifrost instance, provider entry or virtual key exists, and no step
-below has run. **The deployed Bifrost version is not known yet** — record it before
-the first request, because every statement here is provisional until the running
-build is named.
+Status: **measured once, 2026-11-30**, through a real Bifrost instance in front of
+a development gateway. A real Open Minis conversation answered text and executed
+one device tool round trip through it. Sections 1–4 keep the configuration and the
+reasoning behind it; section 5 records what that run established and what it did
+not. **The deployed Bifrost version is still unknown** — the operator administered
+it through Bifrost's own admin surface, and no version string was recorded. Treat
+every statement as belonging to an unnamed build.
 
 Labels: **documented** (stated on `docs.getbifrost.ai`), **source-derived** (read
-out of the repository, promised nowhere), **to verify** (a test step, not a fact).
-Bifrost is the preferred front door, not a dependency: the direct route stays
-supported.
+out of the repository, promised nowhere), **measured** (this run), **not measured**
+(a gap, not a fact). Bifrost is the preferred front door, not a dependency: the
+direct route stays supported.
 
 ## 1. Route and three credentials
 
@@ -52,12 +54,20 @@ implementation. A difference that cannot be configured away makes the direct rou
 the supported deployment, and the gateway grows no layer to hide it
 ([architecture](../architecture.md#6-model-and-network-routing)).
 
+**Measured:** the normalising path is what runs, and it was harmless in this test.
+`extra_fields` and the rebuilt response shape were accepted by the client without
+any visible difference, and tool calls and their ids survived. A chat→responses
+conversion would have failed against this gateway, so none fired. The
+reasoning-duplicate row stays untested: this deployment produced no reasoning for
+the client, and `reasoning_effort` stayed inert
+([API contract](../api-contract.md#reasoning-effort)).
+
 **Optional experiment, not a plan:** the built-in `openai` provider with
 `base_url` on the gateway does satisfy that raw branch (plus
 `send_back_raw_response`, or the `x-bf-send-back-raw-response: true` header). It
 also occupies the `openai` slot, forces a virtual-key allowlist of `openai`, mixes
 real OpenAI traffic with gateway traffic and forwards provider headers. Worth one
-try if 5.7 fails; never the default.
+try if the reasoning-duplicate gap in 5.3 ever turns into an observation.
 
 ## 3. Configuration surface
 
@@ -80,18 +90,26 @@ placeholders.
 A partially specified `allowed_requests` sets every unlisted operation to `false`,
 so those three are the only allowed request types — the intended least-privilege
 set. `list_models` appears in that field's example but not in the prose operation
-list: set it explicitly and prove it in 5.1.
+list: set it explicitly; model discovery then uses it, which the run confirmed.
 
-**Base URL without `/v1`.** Default paths are `/v1/chat/completions` and
-`/v1/models`, appended to `network_config.base_url` (source-derived:
+**Base URL without `/v1` — confirmed.** Default paths are `/v1/chat/completions`
+and `/v1/models`, appended to `network_config.base_url` (source-derived:
 `buildRequestURL`/`GetRequestPath`). One docs example shows a `base_url` ending in
-`/v1`, which cannot hold here — it gives `/v1/v1/…`. Give the origin only, use no
-`request_path_overrides`, and settle it from the gateway's request log in 5.1/5.2.
+`/v1`, which cannot hold here — it gives `/v1/v1/…`. Give the origin only and use no
+`request_path_overrides`; the measured run reached the gateway on both paths that
+way.
+
+**The provider key needs its own call.** Creating the provider with a `keys` array
+in the same request did not produce a usable key here; the key had to be added
+through the provider-keys endpoint (`POST /api/providers/<provider>/keys`) after the
+provider existed. Recorded because it turns a one-request setup into a two-step one
+that fails quietly otherwise — the provider looks configured and every request
+fails on authentication.
 
 **Streaming.** The gateway ends with `data: [DONE]` and puts `usage` on the
 terminating chunk ([API contract](../api-contract.md#usage-report)), so
 `does_not_send_done_marker` stays `false` — `true` would discard exactly that
-chunk. `wait_for_usage` stays `false` and is exercised once in 5.3, and
+chunk. `wait_for_usage` stays `false`; the injected variant was not measured, and
 `stream_idle_timeout_in_seconds` stays low so a silent upstream fails in seconds.
 
 **Governance.** One virtual key for the client: one `provider_configs` entry for
@@ -127,94 +145,71 @@ content logging" means checking all of them, keeping
 - No gateway change to accommodate Bifrost: a proxy that alters the contract is
   measured, not accommodated.
 
-## 5. Test plan
+## 5. Measured run and what is still open
 
-Layer 5 of [the verification strategy](../testing.md#layers): the same cases again
-with Bifrost in the path; earlier layers say nothing about this one. **5.0
-baseline:** record the Bifrost version and how it runs, the applied
-`allowed_requests`/compat/logging/raw-capture settings, and one direct-route
-measurement of the same requests. Every difference below is measured against it.
+### 5.1 What was in place (non-secret)
 
-**5.1 Model discovery.** `GET /v1/models` with the virtual key (and
-`?provider=<name>` if required): status, provider prefixing, whether the call
-reaches the gateway's `/v1/models`, whether `allowed_models` filters the list.
-Then no key, a wrong key, a key not allowed this provider: refusal, no upstream
-call. `model_retrieve` is not granted — confirm it is refused, not forwarded.
+- A Bifrost instance administered through **Bifrost's own admin management** — no
+  gateway change, no second proxy, and the deployed version was not recorded.
+- One custom provider on the `openai` base pointing at the development gateway:
+  `list_models`, `chat_completion` and `chat_completion_stream` only, `base_url` = the
+  gateway origin without `/v1`.
+- One provider key holding the gateway service credential, added through the
+  provider-keys endpoint because the create-provider `keys` array did not take
+  effect (section 3).
+- One virtual key for the client: that provider only, the one logical model,
+  40 requests/hour, content logging off, and — after a real token-based `429` —
+  1,000,000 tokens/hour. The raise was a test-key decision, not a new default.
+- One private-egress exception: the Bifrost host may reach exactly the gateway's
+  private address, nothing wider.
+- No other provider, model default, virtual key or routing rule was changed; the
+  client's direct provider entry stayed available.
 
-**5.2 Non-streaming chat.** `stream: false`, short prompt, `max_completion_tokens`
-cap. Record the **full top-level key set** (where `extra_fields`,
-`system_fingerprint` and a `null` `usage` appear), whether `usage` matches the
-gateway's report, and whether `extra_fields.converted_request_type` is present — a
-compat conversion means the chat endpoint was never reached. Conflicting
-`max_tokens` + `max_completion_tokens` must surface the gateway's `400`.
+### 5.2 Measured green
 
-**5.3 Streaming.** `stream: true`, then `stream_options` `include_usage` true and
-false. Record frame count, delta count, time to first delta, whether `role` arrives
-exactly once, where `usage` appears and whether it is duplicated, and that the last
-event is one `data: [DONE]`. Compare boundaries with 5.0: a moved boundary is fine
-when the concatenated content is identical, duplicated or reordered content is not.
-One run with `wait_for_usage: true` verifies the injected `stream_options` is
-accepted. Cancellation: abort after the first delta — expect a closed stream, an
-aborted gateway turn, no fabricated success, a following request that works, and
-note whether Bifrost retried or fell back.
+| Check | Result |
+|---|---|
+| model discovery and selection | the client used the provider-qualified logical model (`<provider>/assistant`) from `/v1/models` |
+| base URL without `/v1` | the gateway was reached on `/v1/models` and `/v1/chat/completions`, no doubled path |
+| non-streaming JSON | answered, no visible difference from the direct route |
+| SSE: frames, `[DONE]`, `usage` | streamed text arrived, one terminating `[DONE]`, usage present |
+| tool call and resume **without** a conversation header | the real device tool executed on the phone and its result resumed the same conversation through the gateway's call-id fallback |
+| normalised response shape (`extra_fields`, rebuilt body) | harmless for this client in this test |
+| `reasoning_effort` in the path | inert exactly as documented: accepted, nothing forwarded, the server default stands |
+| rate limits | a token-based `429` was real and enforced; the test key's token budget was raised afterwards, the request limit kept |
 
-**5.4 Tools.** Synthetic OpenAI client first, then Open Minis: turn 1 offers a test
-tool, the model calls it — record `finish_reason`, the call id and length,
-`function.name`, whether arguments arrive complete or fragmented, and for streams
-the `index` values and how many frames carry `delta.tool_calls`. Return the result
-in a **second request with no conversation header** (Open Minis behaviour): the
-call-id fallback must resume the conversation, not answer `409`. Two calls must
-both resume; an unknown id must be `409`; `tool_choice: "required"` must stay the
-gateway's `400 unsupported_parameter`, and a silent conversion is a blocking
-finding. The fallback only sees conversations held in memory (a restart needs one
-request naming the conversation), and a running or cancelled turn answers `409
-conversation_busy` instead of queueing. The tool runs on the client.
+### 5.3 Not measured
 
-**5.5 Usage, cost and limits.** Compare `usage` from the gateway report, the
-Bifrost response and the log row; a zero-token row means the stream ended before
-the usage chunk was collected. A logical model id in no pricing sheet has no price,
-so a dollar budget is **not a defensible limit** here — verify cost stays zero and
-report rate limits plus `allowed_models` as the real bound instead of claiming
-budget enforcement. Exhaust one request-rate limit deliberately.
+- Reopening a conversation, cancellation from the client and reconnect over the
+  Bifrost path.
+- Reasoning aliases with an upstream that actually emits reasoning — the duplicate
+  risk in section 2 is therefore still a prediction, not an observation.
+- `model_retrieve`, the `stream_options` permutations, conflicting token limits,
+  upstream error mapping and retry behaviour through the proxy.
+- Cost, and therefore any dollar budget: no pricing exists for the logical model, so
+  `usage` carries no price. Rate limits and `allowed_models` are the enforceable
+  bounds here, and that is what should be claimed.
+- The Bifrost version — the whole run belongs to an unnamed build.
 
-**5.6 Errors.** Unknown model, malformed body, unknown request field, wrong gateway
-credential, disabled/expired key, exhausted limit, upstream timeout: record status
-plus body key set and confirm no credential, path, prompt or upstream payload
-leaks. Observe whether Bifrost retried, and whether a retry could duplicate a turn
-whose tool call was already returned — the one failure not to accept silently.
+### 5.4 What would still send Bifrost back out
 
-**5.7 Reasoning aliases.** With an upstream that emits reasoning, capture every
-frame's key set and look for `reasoning` and `reasoning_content` carrying the same
-text, a synthesised `reasoning_details` entry, and empty-string reasoning
-re-emitted after the reasoning phase. The source predicts all three on the
-normalising path; confirm or refute it. If confirmed: keep reasoning off the
-client, try the section 2 experiment, or use the direct route.
-
-**5.8 Real client.** Only after 5.1–5.7 are green: one text chat, one read-only
-device tool round trip on the phone, cancellation from the UI, leaving/reopening
-the conversation — under the recording rules of
-[the layer 4 run](../testing.md#real-client-safety-rehearsal). Keep the direct
-entry and the default model untouched, so rollback is a provider selection.
-
-**5.9 Closing criterion.** Green means 5.1–5.8 pass against the 5.0 baseline with
-the version recorded and the differences written down — never a difference papered
-over by changing the gateway, adding a proxy or editing client expectations. A
-harmless one (extra keys, a moved boundary, a `null` usage field) is recorded as a
-measured deviation with its version; a meaningful one (duplicated reasoning text,
+A meaningless difference (extra keys, a moved chunk boundary, a `null` usage field)
+is an accepted, measured deviation. A meaningful one — duplicated reasoning text,
 lost tool-call fragments or ids, a rewritten `finish_reason`, a retried
-non-idempotent turn) sends Bifrost back out and keeps the direct private route
-until its behaviour or configuration changes.
+non-idempotent turn — puts the direct private route back in front and keeps Bifrost
+out until its behaviour or configuration changes. Nothing in 5.2 required a gateway
+change, and none was made.
 
-## 6. Open questions for the implementation step
+## 6. Remaining questions
 
-1. Which Bifrost version runs, does it behave as section 2 describes, and does it
-   forward `list_models: true` to `{base_url}/v1/models`?
-2. Does its `base_url` convention add or omit `/v1`? Decide from the observed hit.
-3. Is a config store in use? Without one, dashboard auth, `model_retrieve` and parts
-   of governance differ, and pricing reloads on every start.
-4. Is content logging off at every destination, connectors included — and with cost
-   unknown, are rate limits the only enforceable bound, or is a per-model limit
-   configurable?
+1. Which Bifrost version was measured, and does it still behave as section 2 says
+   after an upgrade?
+2. Does an upstream that emits reasoning reproduce the double alias through the
+   normalising path, and does the client render it twice?
+3. Can cost become meaningful for a logical model (a price override or a catalog
+   entry), so a dollar budget means something instead of zero?
+4. Does `<provider>/assistant` stay stable when a second provider or a routing rule
+   is added, or does the client need to re-read `/v1/models`?
 
 ## 7. Sources
 

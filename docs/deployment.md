@@ -22,12 +22,13 @@ Two distinguishable stages, do not conflate them:
 | Stage | Path | Covered here |
 |---|---|---|
 | Development service | client → private Tailnet address → gateway | yes |
-| Later: Bifrost in front | client → Bifrost custom provider → gateway | not covered |
+| Bifrost in front | client → Bifrost custom provider → gateway | measured once, 2026-11-30: text and one device tool round trip; see [the Bifrost notes](integrations/bifrost.md) |
 
-Bifrost, if used later, adds virtual-key governance and routing in front of this
+Bifrost, if used, adds virtual-key governance and routing in front of this
 service. It does not change this unit, and the gateway still authenticates the
-Bifrost-to-gateway leg with its own dedicated credential. Nothing in this
-runbook presumes a proxy.
+Bifrost-to-gateway leg with its own dedicated credential. Nothing in this runbook
+presumes a proxy; when one was measured, no value in this unit changed
+([Bifrost notes](integrations/bifrost.md)).
 
 ## Configuration facts fixed by the code
 
@@ -314,6 +315,7 @@ The code has no retention policy. Growth is unbounded, and nothing prunes it.
   graceful drain.
 - No statement about the Bifrost path, streaming behaviour through a proxy, or any
   client configuration; those belong to the phase 4/5 verification steps in
-  [testing](testing.md) and [plan](plan.md).
+  [testing](testing.md) and [plan](plan.md), and the one measured proxy run is
+  recorded in [the Bifrost notes](integrations/bifrost.md).
 - No credentials, hostnames or addresses appear in this repository. Use
   placeholders in any issue, review or report derived from this document.

@@ -1,8 +1,12 @@
 # Verification strategy
 
-Status: layers 1–4 green for one upstream on the direct Tailnet path,
-2026-11-30. Layer 4 covered text and one read-only device tool through the real
-Open Minis client; the proxy path (Bifrost) has not been run.
+Status: layers 1–4 green for one upstream on the direct Tailnet path, 2026-11-30.
+Layer 4 covered text and one read-only device tool through the real Open Minis
+client. The optional proxy layer was then measured once with the same client:
+text, streaming, `[DONE]`, usage, one device tool round trip and the resume without
+a conversation header all survived Bifrost. Reopening a chat, cancellation,
+reconnect and reasoning aliases against a reasoning-emitting upstream were not
+exercised there.
 
 ## Layers
 
@@ -15,12 +19,13 @@ contract fixtures + fake runtime
              ↓
        real upstream + real Minis client
              ↓
- optional proxy path (Bifrost), same tests again
+ optional proxy path (Bifrost), same tests again   (layer 4b, measured once)
 ```
 
 A passing layer never substitutes for the next. In particular, a text-only
-request does not verify function calling and a direct Tailnet request does not
-verify Bifrost streaming behavior.
+request does not verify function calling, and a direct Tailnet request does not
+verify Bifrost streaming behavior — layer 4b verified that once, for one
+unrecorded Bifrost build.
 
 ## Golden protocol cases
 
@@ -112,9 +117,28 @@ Covered:
    no conversation header).
 
 Not covered by this layer: cancellation, conversation continuity after reopening
-the chat, offline behaviour, delta rendering in the client UI, and the Bifrost
-route. The recording rules in the rehearsal section below still apply: no device
-payloads, message contents, session identifiers, credentials or host addresses.
+the chat, offline behaviour and delta rendering in the client UI. The recording
+rules in the rehearsal section below still apply: no device payloads, message
+contents, session identifiers, credentials or host addresses.
+
+## Layer 4b: real client through the proxy
+
+Measured once, 2026-11-30, with the same client and service as layer 4, over a
+Bifrost custom OpenAI-base provider. The client held only a least-privilege
+virtual key; Bifrost reached the gateway with its own service credential.
+
+Covered: model discovery as the provider-qualified logical model, non-streaming
+JSON, streamed text with one terminating `[DONE]` and usage, and one real device
+tool call whose result resumed the conversation **without** a conversation header.
+Bifrost's rebuilt response shape (`extra_fields` and friends) was harmless for this
+client, a token-based rate limit returned a real `429`, and `reasoning_effort`
+stayed inert as documented in the [API contract](api-contract.md#reasoning-effort).
+
+Not covered: reopening a conversation, cancellation and reconnect through the
+proxy; `model_retrieve`; error mapping and retries; reasoning aliases against an
+upstream that emits reasoning; cost. The Bifrost version was not recorded, so
+these results belong to an unnamed build. Details:
+[the Bifrost notes](integrations/bifrost.md).
 
 ## Real-client safety rehearsal
 
@@ -147,9 +171,12 @@ For both direct and Bifrost paths, compare:
 
 If Bifrost changes semantics, prefer its documented custom OpenAI provider
 configuration or use the direct private route. Do not add a second translation
-proxy to hide an unmeasured incompatibility. The prepared sequence, the
-per-setting checklist and the abort criterion live in
-[the Bifrost notes](integrations/bifrost.md); Bifrost has still not been run.
+proxy to hide an unmeasured incompatibility. The measured results, the
+configuration, the per-setting checklist and the abort criterion live in
+[the Bifrost notes](integrations/bifrost.md). Measured there: model discovery,
+JSON, SSE with `[DONE]` and usage, tool-call ids, and the resume without a
+conversation header. Still unmeasured on that path: reopening, cancellation,
+reconnect, error mapping, retries, reasoning aliases and cost.
 
 ## Known client-specific regression to include
 
