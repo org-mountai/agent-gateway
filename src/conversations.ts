@@ -9,8 +9,17 @@ export function conversationKey(principalId: string, modelId: string, clientConv
   return [principalId, modelId, clientConversationId].map(encodeURIComponent).join(":");
 }
 
+/** What identifies one conversation from the client's side. */
+export interface ConversationScope {
+  principalId: string;
+  modelId: string;
+  clientConversationId: string;
+}
+
 /** One runtime conversation plus the client work it is currently waiting for. */
 export interface ConversationEntry {
+  /** The scope this entry belongs to; the source of every lookup boundary. */
+  readonly scope: ConversationScope;
   conversation: RuntimeConversation;
   /** Tool calls handed to the client and not yet answered. */
   pendingToolCalls: ClientToolCall[];
@@ -47,14 +56,15 @@ export class ConversationStore {
    * The conversation is claimed synchronously, so two requests racing on a new
    * conversation cannot both start one.
    */
-  async beginTurn(key: string, model: string): Promise<{ entry: ConversationEntry; lease: TurnLease }> {
+  async beginTurn(scope: ConversationScope): Promise<{ entry: ConversationEntry; lease: TurnLease }> {
+    const key = conversationKey(scope.principalId, scope.modelId, scope.clientConversationId);
     if (this.#busy.has(key)) {
       throw conflict("This conversation already has a turn in progress.", "conversation_busy");
     }
     this.#busy.add(key);
 
     try {
-      const entry = await this.#open(key, model);
+      const entry = await this.#open(key, scope);
       return {
         entry,
         lease: {
@@ -69,22 +79,57 @@ export class ConversationStore {
     }
   }
 
-  #open(key: string, model: string): Promise<ConversationEntry> {
+  #open(key: string, scope: ConversationScope): Promise<ConversationEntry> {
     const existing = this.#entries.get(key);
     if (existing) return Promise.resolve(existing);
 
     const inProgress = this.#opening.get(key);
     if (inProgress) return inProgress;
 
-    const started = this.#runtime.startConversation({ conversationId: key, model }).then((conversation) => {
-      const entry: ConversationEntry = { conversation, pendingToolCalls: [] };
-      this.#entries.set(key, entry);
-      this.#opening.delete(key);
-      return entry;
-    });
+    const started = this.#runtime
+      .startConversation({ conversationId: key, model: scope.modelId })
+      .then((conversation) => {
+        const entry: ConversationEntry = { scope, conversation, pendingToolCalls: [] };
+        this.#entries.set(key, entry);
+        this.#opening.delete(key);
+        return entry;
+      });
     started.catch(() => this.#opening.delete(key));
     this.#opening.set(key, started);
     return started;
+  }
+
+  /**
+   * Every in-memory conversation of one principal and logical model that is
+   * waiting for exactly these client tool calls.
+   *
+   * Lookup only — the caller decides what zero or several matches mean. The
+   * boundary is not a parameter the caller can widen: an entry from another
+   * principal or another logical model is never inspected, and a conversation is
+   * only a match when its unanswered call set is identical, not merely related.
+   *
+   * This is why a client-supplied tool-call id is not a credential: authentication
+   * already happened, and the id can only ever address a conversation inside the
+   * authenticated principal's own namespace.
+   */
+  waitingFor(
+    scope: { principalId: string; modelId: string },
+    toolCallIds: readonly string[],
+  ): ConversationEntry[] {
+    if (toolCallIds.length === 0) return [];
+    const wanted = [...toolCallIds].sort();
+    const matches: ConversationEntry[] = [];
+
+    for (const entry of this.#entries.values()) {
+      if (entry.scope.principalId !== scope.principalId) continue;
+      if (entry.scope.modelId !== scope.modelId) continue;
+
+      const pending = entry.pendingToolCalls.map((call) => call.id).sort();
+      if (pending.length !== wanted.length) continue;
+      if (pending.some((id, index) => id !== wanted[index])) continue;
+      matches.push(entry);
+    }
+    return matches;
   }
 
   async disposeAll(): Promise<void> {

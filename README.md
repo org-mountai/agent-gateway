@@ -38,7 +38,7 @@ was involved. Conversations and idempotency records live in one process; that is
 still not a production service.
 
 ```sh
-npm test             # 85 contract tests, node:test
+npm test             # 91 contract tests, node:test
 npm run typecheck
 ```
 

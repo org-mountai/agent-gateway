@@ -335,6 +335,24 @@ green on its first run. It is regression protection, not a red→green cycle.
     restarted gateway can resume a suspended call by asking the runtime. This is
     not a durable multi-process service.
 
+12. **A tool result may identify its conversation, but only its own.** Real Open
+    Minis sends no `X-Agent-Conversation-Id`, so a turn-2 tool result arrived
+    without a conversation reference and the gateway answered `409
+    tool_result_mismatch`. With no header and a transcript that answers client
+    tool calls, `ConversationStore.waitingFor` looks for the one in-memory
+    conversation of the same principal and logical model whose unanswered call set
+    is identical. Exactly one match resumes it and the response reports that
+    conversation id; zero matches are refused before any conversation is opened
+    (no empty native session for a request that cannot succeed); several matches
+    fail with `409 ambiguous_tool_result`. An explicit header always wins and
+    disables the fallback. The call id is a locator inside an already
+    authenticated namespace, never an authorization token: candidates are filtered
+    by principal and logical model before their pending set is even compared, and
+    no tool name or transcript similarity is ever used. Only process memory is
+    searched, so the fallback does not survive a restart on its own — the Pi
+    sidecar reload through `runtime.pendingToolCalls()` is unchanged and still
+    fills the pending list once a conversation is reopened.
+
 ## Wire deviations from OpenAI, on purpose
 
 - `usage` travels on the terminating chunk, and only there, instead of on a
@@ -387,7 +405,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 85 contract tests, node:test
+npm test                # 91 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start

@@ -97,9 +97,26 @@ paths. The gateway namespaces conversation IDs by authenticated principal and
 logical model. A random UUID alone is not authorization to open an existing
 conversation.
 
-If Open Minis cannot persist these headers per conversation, the initial
-adapter may derive a reference from its complete request history. That fallback
-requires a stability test and is not allowed to collapse unrelated chats.
+If the client cannot send these headers per conversation, a transcript that
+answers client tool calls may identify its conversation by the call ids the
+gateway itself handed out. That fallback is deliberately narrow:
+
+| Condition | Result |
+|---|---|
+| `X-Agent-Conversation-Id` present | authoritative; no fallback is attempted |
+| header absent, transcript carries no tool result | a new conversation id is generated, as before |
+| header absent, tool results, exactly one conversation of this principal and logical model waits for exactly this call set | that conversation is resumed; the response reports its id |
+| header absent, tool results, no such conversation | `409 conflict_error`, code `tool_result_mismatch`, and no conversation is opened |
+| header absent, tool results, more than one such conversation | `409 conflict_error`, code `ambiguous_tool_result` |
+
+The scope is not negotiable: candidates are only the conversations of the
+authenticated principal and the requested logical model, and a conversation
+matches only when its unanswered call set is *identical* — not overlapping, not
+similar, and never by tool name or transcript resemblance. The call id locates a
+conversation inside a namespace the bearer credential already established; it is
+not a capability and must not be treated as one. A conversation is a candidate
+only while the gateway process holds it in memory, so after a restart the fallback
+applies once that conversation has been reopened by its explicit id.
 
 ## Standard messages
 

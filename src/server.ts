@@ -9,9 +9,9 @@ import { authenticate, type Principal } from "./auth.ts";
 import { parseChatRequest, type ChatRequest } from "./chat/request.ts";
 import { toCompletion, newCompletionId } from "./chat/json.ts";
 import { writeSseRecording, writeSseStream, type SseRecording } from "./chat/sse.ts";
-import { validateToolResults } from "./chat/pending.ts";
+import { toolResultIds, toolResultMismatch, validateToolResults } from "./chat/pending.ts";
 import { collectTurn, runTurn, trackTurn, type TurnTracker } from "./chat/turn.ts";
-import { ConversationStore, conversationKey } from "./conversations.ts";
+import { ConversationStore } from "./conversations.ts";
 import type { GatewayConfig, LogicalModelConfig } from "./config.ts";
 import { GatewayError, conflict, invalidRequest, notFound, toClientError } from "./errors.ts";
 import {
@@ -156,8 +156,8 @@ async function handleCompletion(
   }
 
   const requestId = boundedHeader(request, "x-agent-request-id") ?? newRequestId();
-  const clientConversationId =
-    boundedHeader(request, "x-agent-conversation-id") ?? newConversationId();
+  const requestedConversationId = boundedHeader(request, "x-agent-conversation-id");
+  const toolCallIds = toolResultIds(chat.messages);
   const deviceId = boundedHeader(request, "x-agent-device-id");
 
   // A repeated logical request replays what it produced once, and never runs twice.
@@ -183,6 +183,16 @@ async function handleCompletion(
   }
 
   try {
+    // Resolved inside the guarded block: a replay never reaches this, and a
+    // refusal here must release the idempotency key like any other failure.
+    const conversationId = resolveConversationId({
+      runtime,
+      principal,
+      model,
+      requested: requestedConversationId,
+      toolCallIds,
+    });
+
     await runCompletion({
       runtime,
       response,
@@ -190,7 +200,7 @@ async function handleCompletion(
       model,
       chat,
       requestId,
-      clientConversationId,
+      conversationId,
       deviceId,
       scope,
     });
@@ -207,19 +217,65 @@ interface CompletionInput {
   model: LogicalModelConfig;
   chat: ChatRequest;
   requestId: string;
-  clientConversationId: string;
+  conversationId: string;
   deviceId: string | undefined;
   scope: string | undefined;
 }
 
+/**
+ * Which conversation this request belongs to.
+ *
+ * An explicit `X-Agent-Conversation-Id` is authoritative and keeps the strict
+ * path, no fallback. Without it, a transcript that answers tool calls may name its
+ * conversation by the call ids the gateway handed out — but only inside the
+ * authenticated principal and logical model, and only when exactly one open
+ * conversation is waiting for exactly that set. Zero candidates and several
+ * candidates are both refused: the gateway never guesses a branch.
+ *
+ * The tool ids locate a conversation; they never authenticate one. The bearer
+ * credential was checked before this function ran, and no candidate from another
+ * principal or model is ever inspected.
+ */
+function resolveConversationId(input: {
+  runtime: Runtime;
+  principal: Principal;
+  model: LogicalModelConfig;
+  requested: string | undefined;
+  toolCallIds: string[];
+}): string {
+  const { runtime, principal, model, requested, toolCallIds } = input;
+  if (requested !== undefined) return requested;
+  if (toolCallIds.length === 0) return newConversationId();
+
+  const matched = runtime.conversations.waitingFor(
+    { principalId: principal.id, modelId: model.id },
+    toolCallIds,
+  );
+  if (matched.length > 1) {
+    throw conflict(
+      "More than one conversation is waiting for these tool results; send X-Agent-Conversation-Id.",
+      "ambiguous_tool_result",
+    );
+  }
+
+  const only = matched[0];
+  if (only === undefined) {
+    // Rejected before any conversation is opened: a result that answers nothing
+    // must not leave a new native session behind.
+    throw toolResultMismatch("The request carries tool results but no client tool call is pending.");
+  }
+  return only.scope.clientConversationId;
+}
+
 async function runCompletion(input: CompletionInput): Promise<void> {
-  const { runtime, response, principal, model, chat, requestId, clientConversationId, deviceId, scope } = input;
+  const { runtime, response, principal, model, chat, requestId, conversationId, deviceId, scope } = input;
 
   // One turn at a time per conversation; a racing request is rejected, not queued.
-  const { entry, lease } = await runtime.conversations.beginTurn(
-    conversationKey(principal.id, model.id, clientConversationId),
-    model.id,
-  );
+  const { entry, lease } = await runtime.conversations.beginTurn({
+    principalId: principal.id,
+    modelId: model.id,
+    clientConversationId: conversationId,
+  });
 
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -269,7 +325,7 @@ async function runCompletion(input: CompletionInput): Promise<void> {
       model: model.id,
       created: Math.floor(Date.now() / 1000),
     };
-    const headers = responseHeaders(requestId, clientConversationId);
+    const headers = responseHeaders(requestId, conversationId);
 
     if (chat.stream) {
       const recording: SseRecording | undefined = scope === undefined ? undefined : { headers: {}, frames: [] };

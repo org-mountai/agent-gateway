@@ -1,7 +1,13 @@
 import { conflict } from "../errors.ts";
 import type { ClientToolCall, RuntimeMessage } from "../runtime.ts";
 
-const mismatch = (message: string) => conflict(message, "tool_result_mismatch");
+/** The one error a client sees for tool results that cannot be attributed. */
+export const toolResultMismatch = (message: string) => conflict(message, "tool_result_mismatch");
+
+/** The client tool calls a transcript answers, in order. */
+export function toolResultIds(messages: RuntimeMessage[]): string[] {
+  return messages.flatMap((message) => (message.role === "tool" ? [message.toolCallId] : []));
+}
 
 /**
  * A `role: "tool"` message is only accepted when it answers a call this
@@ -20,22 +26,22 @@ export function validateToolResults(messages: RuntimeMessage[], pending: ClientT
   if (results.length === 0) return;
 
   if (pending.length === 0) {
-    throw mismatch("The request carries tool results but no client tool call is pending.");
+    throw toolResultMismatch("The request carries tool results but no client tool call is pending.");
   }
 
   const pendingIds = pending.map((call) => call.id).sort();
   const answeredIds = results.map((result) => result.toolCallId).sort();
 
   if (new Set(answeredIds).size !== answeredIds.length) {
-    throw mismatch("The request answers the same tool call more than once.");
+    throw toolResultMismatch("The request answers the same tool call more than once.");
   }
   if (pendingIds.length !== answeredIds.length || pendingIds.some((id, index) => id !== answeredIds[index])) {
-    throw mismatch("The tool results do not match the pending client tool calls.");
+    throw toolResultMismatch("The tool results do not match the pending client tool calls.");
   }
 
   // Results must close the transcript: anything after them belongs to a new turn.
   const lastResultIndex = results.at(-1)?.index ?? -1;
   if (lastResultIndex !== messages.length - 1) {
-    throw mismatch("Tool results must be the last messages of the request.");
+    throw toolResultMismatch("Tool results must be the last messages of the request.");
   }
 }

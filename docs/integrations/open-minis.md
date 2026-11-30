@@ -1,7 +1,8 @@
 # Open Minis integration notes
 
-Status: read-only observation on Yazan's iPhone, 2026-11-30. No configuration
-was changed and no model request was sent.
+Status: read-only observation on Yazan's iPhone, 2026-11-30, plus the request
+shapes the running gateway later received from that client the same day. No
+secret value is recorded here.
 
 These notes describe the first development client. Open Minis is not required
 by the gateway core.
@@ -85,10 +86,44 @@ summaries and memory tool. These remain local working workflows. The gateway
 must not ask the client to disable them to create an illusion of one global
 agent session.
 
-## Open observation, not yet tested
+## Conversation identity: observed, and answered
 
-Whether Minis can send a stable custom conversation ID/header through its
-normal provider configuration is not established. Phase 1 should support and
-test the proposed header; Phase 4 must inspect actual requests. If unavailable,
-conversation mapping will use a documented request-history strategy or a small
-upstream Open Minis improvement rather than silently mixing conversations.
+Open Minis does not send `X-Agent-Conversation-Id` through this provider path.
+The gateway saw two requests of one Minis conversation arrive without the header,
+the second carrying the `tool` message for a call the gateway had handed out in
+the first. The header-based mapping therefore never engages, and before the
+fallback existed that second request failed with `409 tool_result_mismatch`.
+
+Observed shape of one round trip:
+
+- turn 1 — user turn, no conversation header; the gateway returns one client tool
+  call (`shell_execute`, id `call_00_…`);
+- turn 2 — the same transcript plus `role: "tool"` with exactly that call id, and
+  still no header.
+
+`shell_execute` is a client tool, not a server tool: Minis ran
+`apple-device info --compact` locally on the device. The gateway only forwarded
+the call and accepted the result; nothing executed server-side.
+
+Implemented fallback — the contract is in [the API contract](../api-contract.md):
+with no header, the gateway resumes the single conversation of the same
+authenticated principal and logical model whose pending call set is identical, and
+refuses zero or several matches instead of guessing. The response then reports the
+matched conversation id, so a client could echo it in later requests.
+
+Security boundary: the call id is a locator inside a principal's own namespace,
+never a credential. The bearer token is verified first, and candidates are filtered
+by principal and logical model before any call id is compared.
+
+Two limits remain, both by design rather than oversight:
+
+- The fallback only sees conversations the running process holds in memory, so
+  after a restart it applies once that conversation has been reopened by its
+  explicit id.
+- Two conversations waiting for the very same provider-assigned call id are
+  indistinguishable; the gateway returns `409 ambiguous_tool_result` rather than
+  picking one.
+
+A stable client-sent conversation id remains the better long-term contract; the
+fallback exists so a real client without one is not forced into two native
+branches, not as a replacement for the header.
