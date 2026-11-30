@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.local
+secrets/
+
+# Logs and runtime state
+*.log
+.state/
+.sessions/
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+
+# Test artifacts
+*.sse
+*.har
+test-results/
+playwright-report/

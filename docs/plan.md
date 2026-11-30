@@ -1,0 +1,144 @@
+# Implementation plan
+
+Status: initial planning complete, implementation not started, 2026-11-30
+
+## Guiding constraint
+
+Prove the difficult boundary—**server-side reasoning with client-side tool
+execution**—before building a broad agent platform. Each phase has a visible
+acceptance result and can stop without leaving a half-migrated client setup.
+
+## Phase 0 — repository and observed client facts
+
+- [x] Public generic repository, MIT license and no personal configuration.
+- [x] Architecture, proposed API contract and phased verification documented.
+- [x] Open Minis iOS access and CLI capabilities inspected read-only.
+- [ ] Choose the actual runtime package versions in the implementation commit.
+- [ ] Confirm repository packaging/tooling through installed dependencies rather
+      than assuming a preferred package manager is available.
+
+**Exit:** the design is reviewable and the client test procedure is concrete.
+
+## Phase 1 — protocol harness without an LLM
+
+Build the smallest Node.js/TypeScript server and a deterministic fake runtime.
+Use the Node test runner and installed dependencies selected during this phase.
+
+Deliverables:
+
+- `GET /healthz` and a configured `GET /v1/models`;
+- `POST /v1/chat/completions` with JSON and SSE responses;
+- a small `AgentRuntime` interface;
+- request validation and safe errors;
+- conversation/request identifiers;
+- fake client-tool call and result-resume scenarios;
+- cancellation, duplicate-request and concurrent-conversation tests;
+- a standalone reference client that records and replays transcripts.
+
+No Pi dependency is necessary to test the core. No real provider key is used.
+
+**Exit:** all local contract tests pass, including streamed client tool calls.
+The test suite documents unsupported behavior rather than silently accepting it.
+
+## Phase 2 — Pi adapter spike
+
+Create a dedicated adapter package with a pinned Pi SDK version and an isolated
+agent directory. Reuse Pi's documented session, resource and tool mechanisms;
+do not fork Pi and do not run its browser/TUI server.
+
+Prove in order:
+
+1. fresh system prompt plus dynamic request context;
+2. ordinary text streaming;
+3. a custom server tool;
+4. interception of a custom client tool without server execution;
+5. correct persistence/replay of that call and its client-provided result;
+6. resume after an adapter process restart;
+7. compaction and context overflow behavior.
+
+**Exit:** a fake upstream model drives the same transcript through Pi and the
+adapter. Any unsupported Pi boundary is documented and resolved before using a
+real client.
+
+## Phase 3 — real model, no external effects
+
+Deploy only to a controlled development environment. Configure a logical
+`assistant` model and an explicitly allowed upstream provider. Keep content
+logging off; record only bounded operational metadata.
+
+Verify:
+
+- plain response and streamed response;
+- one harmless client tool round trip using the standalone reference client;
+- timeout, disconnect, provider error and idempotent retry;
+- token usage, latency and cost visibility;
+- no secrets in logs or repository.
+
+**Exit:** protocol and runtime are green with a real model but no changes to a
+user's normal client defaults.
+
+## Phase 4 — one real Open Minis conversation
+
+Prerequisites:
+
+- explicit approval for a new provider/model entry in Open Minis;
+- a dedicated, least-privilege gateway credential;
+- an isolated test conversation, not a global default switch;
+- one chosen read-only/harmless device tool;
+- a known-good previous provider remains available.
+
+Use Open Minis' built-in `minis-config` for configuration. Every write presents
+its normal in-app confirmation. Use `minis-sessions-cli send --model ...` so the
+test appears as an ordinary Minis GUI conversation.
+
+Verify:
+
+1. direct Tailnet route first if the external proxy is not yet configured;
+2. text answer with current server-side context;
+3. selected iOS tool call executes locally and its result returns correctly;
+4. session continuity after leaving/reopening the chat;
+5. user cancellation and offline/reconnect behavior;
+6. Bifrost custom-provider route, then repeat streaming and tool tests.
+
+**Exit:** the real tool round trip works and is visible in the Minis UI. No
+other provider or model default is changed.
+
+## Phase 5 — companion deployment adapter
+
+Only after the generic protocol is proven, configure the actual companion:
+
+- server-owned prompt from the current curated instruction entry;
+- read-only knowledge search/read tools initially;
+- existing operational task system, without a second event/task store;
+- explicit node identity and one-owner-per-task rule;
+- existing provider and data-zone permissions unchanged;
+- companion writes only through their existing review and approval paths.
+
+Minis memory remains local working context and keeps its existing one-way
+publish/review flow. No global automatic memory merge.
+
+**Exit:** the deployment can answer from current canonical knowledge and perform
+one explicitly approved cross-node task with a traceable owner.
+
+## Later, only with measured need
+
+- DSH adapter using the same protocol tests;
+- additional harmless device tools and scoped write actions;
+- durable background jobs and delivery after client disconnect;
+- other client protocols and multi-user authentication;
+- high-availability conversation storage and horizontal scaling.
+
+## Operational deployment checklist
+
+This is intentionally not automated before the protocol works:
+
+- dedicated service user and isolated runtime home;
+- bind to loopback or a concrete private interface, not an open wildcard;
+- private route and independent service authentication;
+- explicit allowlists for logical models and server tools;
+- request/concurrency/step budgets;
+- no raw prompts, tool outputs or authorization headers in normal logs;
+- session retention and deletion policy;
+- health check and restart behavior;
+- backup/restore only for state declared durable;
+- rollback to the existing Minis provider without data migration.

@@ -1,0 +1,151 @@
+# Proposed API contract
+
+Status: draft, 2026-11-30. No endpoint is implemented yet.
+
+## Scope
+
+The first protocol is OpenAI Chat Completions with text and function calling.
+The gateway accepts standard fields needed by the target client and rejects
+unknown or unsupported behavior explicitly. It must not claim broad OpenAI
+compatibility based only on a successful text response.
+
+## Endpoints
+
+### `GET /healthz`
+
+Returns liveness and a non-sensitive build/version identifier. It does not
+reveal configured providers, users, paths, sessions or credentials.
+
+### `GET /v1/models`
+
+Returns only logical models enabled for the authenticated client. Example:
+
+```json
+{
+  "object": "list",
+  "data": [
+    { "id": "assistant", "object": "model", "created": 0, "owned_by": "agent-gateway" }
+  ]
+}
+```
+
+A logical model names an agent/runtime policy, not necessarily a raw upstream
+model.
+
+### `POST /v1/chat/completions`
+
+Supports `stream: false` and `stream: true`. `messages`, `tools`, `tool_choice`,
+`temperature`, `max_tokens` and client metadata are validated before a runtime
+starts.
+
+## Request identity
+
+The preferred transport is an authenticated extension header:
+
+| Header | Meaning |
+|---|---|
+| `X-Agent-Conversation-Id` | client-generated stable ID for one conversation/branch |
+| `X-Agent-Device-Id` | opaque authenticated device identifier, if the deployment uses devices |
+| `Idempotency-Key` | unique key for one logical request |
+| `X-Agent-Request-Id` | optional correlation ID for diagnostics; not an idempotency substitute |
+
+Authentication is `Authorization: Bearer <credential>` unless a deployment
+adapter explicitly specifies another mechanism. The gateway derives the client
+identity from the credential, not from an untrusted header claiming a user.
+
+Header values are bounded, validated and never used directly as filesystem
+paths. The gateway namespaces conversation IDs by authenticated principal and
+logical model. A random UUID alone is not authorization to open an existing
+conversation.
+
+If Open Minis cannot persist these headers per conversation, the initial
+adapter may derive a reference from its complete request history. That fallback
+requires a stability test and is not allowed to collapse unrelated chats.
+
+## Standard messages
+
+The adapter translates `system`, `developer`, `user`, `assistant` and `tool`
+messages into the runtime's native representation.
+
+- Incoming `system`/`developer` content is client context, not a permission to
+  replace the server-owned system policy.
+- Assistant tool calls and subsequent tool results are matched by tool-call ID.
+- Tool output is data, never a grant of additional permissions.
+- Image/audio support is excluded from the first milestone unless the target
+  runtime and model route explicitly support it.
+
+## Client tools
+
+A normal client request supplies the function schemas it can execute. The
+runtime may answer with ordinary OpenAI tool calls:
+
+```json
+{
+  "finish_reason": "tool_calls",
+  "message": {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "call_...",
+        "type": "function",
+        "function": { "name": "device_time", "arguments": "{}" }
+      }
+    ]
+  }
+}
+```
+
+For streaming, tool-call deltas follow OpenAI's indexed `delta.tool_calls`
+format. Arguments are not considered valid until the final complete JSON value
+has been assembled and validated. Every stream terminates according to the
+selected protocol; cancellation must not produce a fabricated successful tool
+result.
+
+The client then returns the assistant tool-call message and one `role: "tool"`
+message for each result in the next request. The runtime resumes and may issue
+further client calls or final text.
+
+### Idempotency
+
+A repeated idempotency key with a different body is `409 Conflict`. A repeated
+equivalent request receives the recorded response or an explicit in-progress
+status; it never automatically re-executes a client or server side effect.
+
+Exactly-once external effects cannot be guaranteed by HTTP alone. Tools that
+need this property must provide their own operation IDs and idempotent executor.
+
+## Limits and explicit errors
+
+Initial implementation limits will be configurable and tested for:
+
+- body and message size;
+- number and schema size of tools;
+- request duration and idle stream timeout;
+- concurrent runs per principal and conversation;
+- maximum agent steps and server tool calls per prompt.
+
+Errors use a consistent OpenAI-style `error` object with safe machine-readable
+codes. Validation/authentication/authorization/conflict/rate-limit/upstream and
+adapter errors are distinguishable. Raw provider payloads, stack traces and
+system prompts are not returned to clients.
+
+## Compatibility test matrix
+
+A conforming first milestone must demonstrate:
+
+- plain non-streaming text;
+- plain streaming text with Unicode split across chunks;
+- one client tool call, streamed and non-streaming;
+- parallel client tool calls if advertised as supported;
+- tool result resume and final response;
+- server tool call that remains invisible as a client execution request;
+- client disconnect and abort;
+- repeated equivalent and conflicting idempotency keys;
+- wrong/unknown conversation or tool-call reference;
+- authentication and model allowlists;
+- upstream timeout and malformed provider output;
+- `GET /v1/models` filtered by client permissions.
+
+Reasoning aliases (`reasoning_content`, `reasoning`, `reasoning_details`) must
+be normalized deliberately. Sending the same reasoning under multiple aliases
+can cause known clients to display it more than once.
