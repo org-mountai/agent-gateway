@@ -159,3 +159,78 @@ test("max_completion_tokens enforces the same bounds as max_tokens", async (t) =
 
   assert.equal(runtime.observations.runs.length, 0);
 });
+
+test("stream_options is only accepted with a streamed response", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  for (const stream of [undefined, false]) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      messages: [{ role: "user", content: "hi" }],
+      ...(stream === undefined ? {} : { stream }),
+      stream_options: { include_usage: true },
+    });
+
+    assert.equal(result.status, 400, `stream_options with stream=${String(stream)} must be refused`);
+    assert.equal(result.body.error.type, "invalid_request_error");
+    assert.equal(result.body.error.code, "invalid_request");
+    assert.equal(result.body.error.param, "stream_options");
+  }
+
+  assert.equal(runtime.observations.runs.length, 0);
+});
+
+test("stream_options rejects anything but a boolean include_usage", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const notObjects = ["yes", true, [], null];
+  for (const value of notObjects) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+      stream_options: value,
+    });
+
+    assert.equal(result.status, 400, `stream_options ${JSON.stringify(value)} must be refused`);
+    assert.equal(result.body.error.code, "invalid_request");
+    assert.equal(result.body.error.param, "stream_options");
+  }
+
+  for (const value of ["true", 1, null]) {
+    const result = await postCompletion(server.url, {
+      model: "assistant",
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+      stream_options: { include_usage: value },
+    });
+
+    assert.equal(result.status, 400, `include_usage ${JSON.stringify(value)} must be refused`);
+    assert.equal(result.body.error.code, "invalid_request");
+    assert.equal(result.body.error.param, "stream_options.include_usage");
+  }
+
+  assert.equal(runtime.observations.runs.length, 0);
+});
+
+test("an unknown field inside stream_options is refused, not ignored", async (t) => {
+  const runtime = createFakeRuntime();
+  const server = await startGateway({ runtime });
+  t.after(() => server.close());
+
+  const result = await postCompletion(server.url, {
+    model: "assistant",
+    stream: true,
+    messages: [{ role: "user", content: "hi" }],
+    stream_options: { include_usage: true, include_obfuscation: false },
+  });
+
+  assert.equal(result.status, 400);
+  assert.equal(result.body.error.code, "unsupported_parameter");
+  assert.equal(result.body.error.param, "stream_options.include_obfuscation");
+  assert.equal(runtime.observations.runs.length, 0);
+});

@@ -24,12 +24,25 @@ export interface SseRecording {
   frames: string[];
 }
 
+export interface SseStreamOptions {
+  /** Records the emitted frames so a retry can replay the same bytes. */
+  recording?: SseRecording;
+  /**
+   * Whether the terminating chunk carries `usage`.
+   *
+   * `stream_options.include_usage: false` suppresses it. The default is `true`,
+   * which is this gateway's documented behaviour rather than OpenAI's default, so
+   * that a client that never heard of `stream_options` keeps receiving usage.
+   */
+  includeUsage?: boolean;
+}
+
 export async function writeSseStream(
   response: ServerResponse,
   identity: CompletionIdentity,
   events: AsyncIterable<RuntimeEvent>,
   extraHeaders: Record<string, string> = {},
-  recording?: SseRecording,
+  { recording, includeUsage = true }: SseStreamOptions = {},
 ): Promise<void> {
   const headers = { ...SSE_HEADERS, ...extraHeaders };
   response.writeHead(200, headers);
@@ -98,7 +111,8 @@ export async function writeSseStream(
         usage = event.usage;
       } else if (event.type === "completed") {
         completed = true;
-        sendChunk({}, event.finishReason, usage);
+        // The turn ends either way; only the usage report is optional.
+        sendChunk({}, event.finishReason, includeUsage ? usage : undefined);
       } else if (event.type === "failed") {
         throw new GatewayError(502, "server_error", event.error.code, event.error.message);
       }

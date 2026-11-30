@@ -36,8 +36,8 @@ model.
 ### `POST /v1/chat/completions`
 
 Supports `stream: false` and `stream: true`. `messages`, `tools`, `tool_choice`,
-`temperature`, `max_tokens` (or its current name, `max_completion_tokens`) and
-client metadata are validated before a runtime starts.
+`temperature`, `max_tokens` (or its current name, `max_completion_tokens`),
+`stream_options` and client metadata are validated before a runtime starts.
 
 ### Token cap
 
@@ -58,6 +58,24 @@ cap the client asked for and the cap the model was given identical.
 The idempotency fingerprint covers the request body as sent, so the two names with
 the same value are two different requests: a client retrying under one
 idempotency key must repeat the same field name it used the first time.
+
+### Usage report
+
+`usage` is always encoded by the gateway and rides on the terminating streamed
+chunk; it never becomes a chunk of its own. `stream_options` controls only that
+report:
+
+| Request | Result |
+|---|---|
+| `stream_options` omitted | `usage` on the terminating chunk (gateway default) |
+| `{"include_usage": true}` | same as above |
+| `{"include_usage": false}` | terminating chunk carries no `usage`; deltas and `finish_reason` are unchanged |
+| `stream_options` without `stream: true` | `400 invalid_request_error`, param `stream_options` |
+| any field other than `include_usage` | `400 unsupported_parameter`, param `stream_options.<field>` |
+| `include_usage` that is not a boolean | `400 invalid_request_error`, param `stream_options.include_usage` |
+
+Nothing in `stream_options` is forwarded upstream. Non-streamed responses always
+report `usage`, because there is no stream to suppress it in.
 
 ## Request identity
 

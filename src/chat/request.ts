@@ -10,6 +10,11 @@ export interface ChatRequest {
   clientTools: ClientToolDefinition[];
   temperature?: number;
   maxTokens?: number;
+  /**
+   * `stream_options.include_usage` as sent. Absent means the gateway default of
+   * reporting usage on the terminating chunk; only a streamed answer can carry it.
+   */
+  includeUsage?: boolean;
   toolChoice?: RuntimeToolChoice;
   metadata: Record<string, string>;
 }
@@ -23,6 +28,7 @@ const SUPPORTED_FIELDS = new Set([
   "temperature",
   "max_tokens",
   "max_completion_tokens",
+  "stream_options",
   "metadata",
   "user",
 ]);
@@ -54,6 +60,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
   }
 
   const maxTokens = parseTokenLimit(record);
+  const includeUsage = parseStreamOptions(record["stream_options"], stream);
 
   const metadata = parseMetadata(record["metadata"]);
 
@@ -65,6 +72,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
     metadata,
     ...(temperature === undefined ? {} : { temperature: temperature as number }),
     ...(maxTokens === undefined ? {} : { maxTokens: maxTokens as number }),
+    ...(includeUsage === undefined ? {} : { includeUsage }),
     ...(toolChoice === undefined ? {} : { toolChoice }),
   };
 }
@@ -77,6 +85,38 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
  * rule and map onto the same runtime field. Sending both is permitted only when
  * the values agree; a disagreement is refused instead of silently picking one.
  */
+/**
+ * `stream_options` exists in the client protocol to control whether a streamed
+ * answer reports token usage. The gateway encodes usage itself, so the only thing
+ * to honour is that one switch; nothing is forwarded upstream.
+ *
+ * Deliberate narrowness: only `include_usage` is accepted, the object only makes
+ * sense on a streamed response, and anything else is refused rather than dropped.
+ */
+function parseStreamOptions(value: unknown, stream: boolean): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (!stream) {
+    throw invalidRequest('"stream_options" requires "stream": true.', "stream_options");
+  }
+
+  const options = asRecord(value, "stream_options");
+  for (const field of Object.keys(options)) {
+    if (field !== "include_usage") {
+      throw unsupported(
+        `Field "stream_options.${field}" is not supported by this gateway.`,
+        `stream_options.${field}`,
+      );
+    }
+  }
+
+  const includeUsage = options["include_usage"];
+  if (includeUsage === undefined) return undefined;
+  if (typeof includeUsage !== "boolean") {
+    throw invalidRequest('"stream_options.include_usage" must be a boolean.', "stream_options.include_usage");
+  }
+  return includeUsage;
+}
+
 function parseTokenLimit(record: Record<string, unknown>): number | undefined {
   const current = positiveInteger(record["max_completion_tokens"], "max_completion_tokens");
   const legacy = positiveInteger(record["max_tokens"], "max_tokens");

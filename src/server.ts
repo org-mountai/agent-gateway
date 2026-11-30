@@ -273,7 +273,12 @@ async function runCompletion(input: CompletionInput): Promise<void> {
 
     if (chat.stream) {
       const recording: SseRecording | undefined = scope === undefined ? undefined : { headers: {}, frames: [] };
-      await writeSseStream(response, identity, events, headers, recording);
+      await writeSseStream(response, identity, events, headers, {
+        ...(recording === undefined ? {} : { recording }),
+        // Documented default: a client that never sends stream_options keeps
+        // receiving usage on the terminating chunk.
+        includeUsage: chat.includeUsage ?? true,
+      });
       entry.pendingToolCalls = tracker.finishReason === "tool_calls" ? tracker.toolCalls : [];
       if (scope !== undefined && recording !== undefined && tracker.finishReason !== undefined) {
         runtime.idempotency.complete(scope, {

@@ -338,9 +338,19 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Wire deviations from OpenAI, on purpose
 
 - `usage` travels on the terminating chunk, and only there, instead of on a
-  separate usage chunk; the `stream_options` request field is rejected.
-  `prompt_tokens` includes cached prompt tokens and
+  separate usage chunk. `prompt_tokens` includes cached prompt tokens and
   `total_tokens = prompt_tokens + completion_tokens`, as OpenAI clients expect.
+- `stream_options` is implemented exactly as far as the gateway needs it:
+  `{"include_usage": boolean}` is the only accepted shape, it requires
+  `stream: true`, and it only decides whether the terminating chunk carries
+  `usage`. Nothing is forwarded upstream, because the gateway encodes usage
+  itself. Omitting the field keeps usage on (this gateway's default, unlike
+  OpenAI's), so a client that never heard of `stream_options` is unaffected. An
+  unknown sibling field is `400 unsupported_parameter` (param
+  `stream_options.<field>`), a non-boolean is `400 invalid_request` (param
+  `stream_options.include_usage`), and the object without `stream: true` is
+  `400 invalid_request` (param `stream_options`) — none of them is ignored.
+  Open Minis sends `{"include_usage": true}` for this provider path.
 - A streamed client tool call is emitted as one complete `delta.tool_calls` entry
   per call. The runtime reports complete calls, so the gateway does not invent
   fragment boundaries. Argument assembly is still the client's job and is
@@ -377,7 +387,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 79 contract tests, node:test
+npm test                # 85 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start
