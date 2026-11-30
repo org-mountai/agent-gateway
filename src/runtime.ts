@@ -37,6 +37,9 @@ export interface ConversationReference {
   conversationId: string;
 }
 
+/** Tool selection as requested by the client, normalized by the request parser. */
+export type RuntimeToolChoice = "auto" | "none" | "required" | { name: string };
+
 export interface RuntimeInput {
   /** Full validated transcript for this turn, oldest first. */
   messages: RuntimeMessage[];
@@ -44,6 +47,10 @@ export interface RuntimeInput {
   clientTools: ClientToolDefinition[];
   requestId: string;
   deviceId?: string;
+  /** Validated sampling limits. A runtime either honours them or fails; never drops them. */
+  maxTokens?: number;
+  temperature?: number;
+  toolChoice?: RuntimeToolChoice;
 }
 
 export interface Usage {
@@ -70,6 +77,13 @@ export type RuntimeEvent =
 export interface RuntimeConversation {
   readonly reference: ConversationReference;
   run(input: RuntimeInput, signal: AbortSignal): AsyncIterable<RuntimeEvent>;
+  /**
+   * Optional: the client tool calls this runtime still waits for.
+   *
+   * A gateway that restarted has no in-memory pending record. Asking the runtime
+   * keeps the core the validating instance instead of loosening the check.
+   */
+  pendingToolCalls?(): Promise<ClientToolCall[]>;
   dispose(): Promise<void>;
 }
 

@@ -229,6 +229,12 @@ async function runCompletion(input: CompletionInput): Promise<void> {
   }, runtime.limits.requestTimeoutMs);
 
   try {
+    // A restarted gateway has no in-memory pending record; the runtime may still
+    // know the call. Validation stays here either way.
+    if (entry.pendingToolCalls.length === 0 && entry.conversation.pendingToolCalls !== undefined) {
+      entry.pendingToolCalls = await entry.conversation.pendingToolCalls();
+    }
+
     // Reject a result that answers nothing before any runtime work starts.
     validateToolResults(chat.messages, entry.pendingToolCalls);
     entry.pendingToolCalls = [];
@@ -249,6 +255,9 @@ async function runCompletion(input: CompletionInput): Promise<void> {
           clientTools: chat.clientTools,
           requestId,
           ...(deviceId === undefined ? {} : { deviceId }),
+          ...(chat.maxTokens === undefined ? {} : { maxTokens: chat.maxTokens }),
+          ...(chat.temperature === undefined ? {} : { temperature: chat.temperature }),
+          ...(chat.toolChoice === undefined ? {} : { toolChoice: chat.toolChoice }),
         },
         controller.signal,
       ),

@@ -1,6 +1,7 @@
 # Implementation plan
 
-Status: phase 0 complete, phase 1 implemented (protocol harness), 2026-11-30
+Status: phase 0 complete, phase 1 implemented (protocol harness), phase 2
+implemented and proven against a fake upstream model, 2026-11-30
 
 ## Guiding constraint
 
@@ -49,6 +50,17 @@ Create a dedicated adapter package with a pinned Pi SDK version and an isolated
 agent directory. Reuse Pi's documented session, resource and tool mechanisms;
 do not fork Pi and do not run its browser/TUI server.
 
+Status: implemented (`src/runtimes/pi.ts`). Every listed proof runs against Pi's
+official `fauxProvider` in `tests/pi-adapter.test.ts` and `tests/pi-http.test.ts`;
+a real provider has not been contacted. The native session path was chosen over
+rebuilding from the client transcript, because it is the only way provider replay
+metadata and a pending tool-call id survive a gateway restart. Compaction is
+driven by Pi's exported `compact`/`findCutPoint`/`shouldCompact` primitives.
+
+Exit note: the fake-upstream transcript is proven end to end. The remaining
+phase-2 risk is a real provider's tolerance for the resumed history, which is
+phase 3 work, not a spike gap.
+
 Prove in order:
 
 1. fresh system prompt plus dynamic request context;
@@ -61,7 +73,8 @@ Prove in order:
 
 **Exit:** a fake upstream model drives the same transcript through Pi and the
 adapter. Any unsupported Pi boundary is documented and resolved before using a
-real client.
+real client. **Reached** for the fake upstream; the provider handshake belongs to
+phase 3.
 
 ## Phase 3 — real model, no external effects
 

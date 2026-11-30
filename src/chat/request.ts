@@ -1,4 +1,4 @@
-import type { ClientToolCall, ClientToolDefinition, RuntimeMessage } from "../runtime.ts";
+import type { ClientToolCall, ClientToolDefinition, RuntimeMessage, RuntimeToolChoice } from "../runtime.ts";
 import type { GatewayLimits } from "../limits.ts";
 import { invalidRequest, unsupported } from "../errors.ts";
 
@@ -10,6 +10,7 @@ export interface ChatRequest {
   clientTools: ClientToolDefinition[];
   temperature?: number;
   maxTokens?: number;
+  toolChoice?: RuntimeToolChoice;
   metadata: Record<string, string>;
 }
 
@@ -44,7 +45,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
 
   const messages = parseMessages(record["messages"], limits);
   const clientTools = parseTools(record["tools"], limits);
-  parseToolChoice(record["tool_choice"], clientTools);
+  const toolChoice = parseToolChoice(record["tool_choice"], clientTools);
 
   const temperature = record["temperature"];
   if (temperature !== undefined && (typeof temperature !== "number" || temperature < 0 || temperature > 2)) {
@@ -66,6 +67,7 @@ export function parseChatRequest(body: unknown, limits: GatewayLimits): ChatRequ
     metadata,
     ...(temperature === undefined ? {} : { temperature: temperature as number }),
     ...(maxTokens === undefined ? {} : { maxTokens: maxTokens as number }),
+    ...(toolChoice === undefined ? {} : { toolChoice }),
   };
 }
 
@@ -188,24 +190,26 @@ function parseTools(value: unknown, limits: GatewayLimits): ClientToolDefinition
   });
 }
 
-function parseToolChoice(value: unknown, tools: ClientToolDefinition[]): void {
-  if (value === undefined || value === null) return;
-  if (value === "auto" || value === "none" || value === "required") return;
+/**
+ * Only the two choices with a neutral meaning are supported. Pi 1.7.0 has no
+ * mapping for `required` or a named tool, so those are refused here instead of
+ * being validated and dropped.
+ */
+function parseToolChoice(value: unknown, tools: ClientToolDefinition[]): RuntimeToolChoice | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value === "auto" || value === "none") return value;
   if (typeof value === "object") {
     const choice = value as Record<string, unknown>;
     if (choice["type"] === "function") {
       const fn = asRecord(choice["function"], "tool_choice.function");
       const name = fn["name"];
-      if (typeof name !== "string" || !tools.some((tool) => tool.name === name)) {
+      if (typeof name === "string" && !tools.some((tool) => tool.name === name)) {
         throw invalidRequest('"tool_choice" names a tool that was not offered.', "tool_choice");
       }
-      return;
+      throw unsupported('"tool_choice" cannot force a named function on this gateway.', "tool_choice");
     }
   }
-  throw unsupported(
-    '"tool_choice" only supports "auto", "none", "required" or a named function.',
-    "tool_choice",
-  );
+  throw unsupported('"tool_choice" only supports "auto" or "none".', "tool_choice");
 }
 
 function parseMetadata(value: unknown): Record<string, string> {

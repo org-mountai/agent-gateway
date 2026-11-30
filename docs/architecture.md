@@ -1,6 +1,6 @@
 # Architecture
 
-Status: proposed, 2026-11-30
+Status: phase 1 and phase 2 implemented; phase 3 next, 2026-11-30
 
 ## 1. Purpose
 
@@ -85,8 +85,10 @@ type RuntimeEvent =
   | { type: "failed"; error: RuntimeFailure };
 ```
 
-This is intentionally a draft. The executable fake runtime will refine the
-smallest useful surface before the Pi adapter makes it concrete.
+The interface is implemented. Phase 2 added one optional capability —
+`RuntimeConversation.pendingToolCalls?()` — so a restarted gateway can ask the
+runtime which calls are still open instead of loosening its own validation. A
+runtime that does not implement it keeps the phase-1 behaviour.
 
 ### Tool ownership
 
@@ -110,8 +112,8 @@ the wire and maintain an internal mapping if Pi requires distinct names.
 
 ## 4. How client tools work through Pi
 
-Pi's documented SDK supports custom tools, session persistence and a blocking
-`tool_call` event. A proposed client-tool bridge is:
+Pi's documented SDK supports custom tools, session persistence and blocking tool
+hooks. The implemented bridge is:
 
 1. Convert the request's client tool schemas into Pi custom tool definitions.
 2. Let the model call one of those definitions.
@@ -124,23 +126,29 @@ Pi's documented SDK supports custom tools, session persistence and a blocking
 7. Continue the agent loop with the same authorized server tools and the newly
    supplied client tool definitions.
 
-The exact suspension mechanism is a **technical spike**, not a documented Pi
-feature claim. It needs a test for one call, multiple calls, an empty call body,
-abandonment and result correlation. If Pi cannot safely suspend an individual
-custom tool, the adapter will control the lower-level model loop or use an
-explicit pending-tool result protocol instead of pretending execution occurred.
+The suspension mechanism is proven against the pinned SDK: `beforeToolCall`
+returns `{ block: true, terminate: true }`, so Pi ends the turn without executing
+the tool and without a follow-up provider request, and the assistant message with
+its call id remains. Tests cover one call, multiple calls in one message,
+abandonment, an undeliverable tool-use stop, and result correlation.
 
-### Conversation continuity choices
+### Conversation continuity
 
-Two candidate mappings remain open until the spike:
+Decided and proven: one native Pi `SessionManager` per conversation under a
+deployment `storeDir`. The suspend placeholder is replaced on resume by branching
+back to the assistant entry and appending the client's real result, so provider
+replay metadata and the pending call id survive a gateway restart. `context_edit`
+was rejected because it cannot change `isError`.
 
-| Option | Benefit | Cost/risk |
-|---|---|---|
-| Resume a Pi `SessionManager` per `conversation_id` | native history, compaction and event handling | must integrate a client-originated assistant tool call and its result without corrupting the active branch |
-| Rebuild a Pi in-memory session from validated client history | stateless gateway and easy process restarts | conversion/compaction duplication; provider-specific thinking signatures and client filtering must be handled |
+The rejected alternative — rebuilding everything from the validated client
+history — remains the fallback for a deliberate client branch and for the very
+first import. It loses provider replay metadata, so it is not the primary path.
 
-Do not select by convenience alone. The fake transcript and Pi spike must prove
-correct replay. The API contract must not require a particular storage engine.
+Compaction uses Pi's exported `compact`, `findCutPoint`, `shouldCompact` and
+`sessionEntryToContextMessages` at the start of a turn without a pending call. The
+checkpoint is a session entry; `convertToLlm` from `pi-coding-agent` is what makes
+it model-visible. The API contract still does not depend on a storage engine: the
+runtime interface does not name files, sessions or cut points.
 
 ## 5. Current knowledge on every request
 

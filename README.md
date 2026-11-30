@@ -19,20 +19,31 @@ the gateway core. A deployment supplies those through configuration and plugins.
 
 ## Status
 
-**Phase 1 implemented: protocol harness without a model.** A Node.js/TypeScript
-core serves `GET /healthz`, `GET /v1/models` and `POST /v1/chat/completions`
-(JSON and SSE) on top of a deterministic fake runtime, with a standalone
-reference client that records and replays transcripts. Client tool calls are
-returned to the client and never executed on the server.
+**Phase 1 and phase 2 complete; phase 3 not started.** A Node.js/TypeScript core
+serves `GET /healthz`, `GET /v1/models` and `POST /v1/chat/completions` (JSON and
+SSE). The default `npm start` still runs the deterministic fake runtime. A real
+Pi runtime with native session persistence and compaction exists and is proven
+against Pi's own faux upstream model.
 
-No Pi adapter, no provider, no credential exists in this repository yet. See
-[the architecture](docs/architecture.md), [the implementation plan](docs/plan.md)
-and [the phase 1 implementation notes](docs/implementation-notes.md).
+Verified at the HTTP seam, without a real model: client tool suspension and
+resume with the same tool-call id, streaming and non-streaming, cancellation,
+step budget, server tools, native session resume after a gateway/runtime
+restart, and compaction. **No request has been sent to a real provider yet.**
 
 ```sh
-npm test             # contract tests at the HTTP seam
+npm test             # 60 contract tests, node:test
 npm run typecheck
 ```
+
+A real upstream is composed explicitly, never by default:
+`src/runtimes/pi-provider.ts` takes model id, base URL, credential, `storeDir` and
+the system prompt as options (see `.env.example`). It performs no credential,
+settings or catalog discovery. See [the architecture](docs/architecture.md),
+[the implementation plan](docs/plan.md) and
+[the implementation notes](docs/implementation-notes.md).
+
+Not production ready: no multi-process coordination, no retention policy, and
+in-memory idempotency records.
 
 ## Why not a plain LLM proxy?
 

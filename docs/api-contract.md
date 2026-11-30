@@ -1,6 +1,7 @@
-# Proposed API contract
+# API contract
 
-Status: draft, 2026-11-30. No endpoint is implemented yet.
+Status: implemented for the fake runtime and the Pi adapter against a fake
+upstream model, 2026-11-30. No real provider has been contacted.
 
 ## Scope
 
@@ -104,6 +105,33 @@ result.
 The client then returns the assistant tool-call message and one `role: "tool"`
 message for each result in the next request. The runtime resumes and may issue
 further client calls or final text.
+
+### Conversation continuity and deltas
+
+The gateway keeps one native runtime conversation per authenticated
+principal + logical model + `X-Agent-Conversation-Id`. Two request shapes are
+supported and tested:
+
+- full history, as an ordinary OpenAI client sends it;
+- a delta containing only the new turn, or only the tool results that answer the
+  pending call (`"messages": [{"role":"user",…}]`).
+
+A delta is accepted because the runtime owns the earlier turns. On the Pi adapter
+this is a native session on disk; a runtime without persistence must be given the
+full history. A request that repeats old history is never re-imported, so a client
+may resend context messages without duplicating them.
+
+After a gateway restart, the core asks the runtime for the pending tool calls
+(`RuntimeConversation.pendingToolCalls()`) and keeps validating the client's
+result against them; a result that answers nothing is still `409
+tool_result_mismatch`. This endpoint does not promise pending state for a runtime
+that does not expose that capability.
+
+`tool_choice` supports `"auto"` and `"none"`. `"required"` and a named function
+have no neutral meaning in the pinned runtime and are rejected with `400
+unsupported_parameter` (param `tool_choice`) before any runtime starts. A runtime
+that cannot express a value fails the turn with `unsupported_tool_choice` instead
+of silently ignoring it.
 
 ### Idempotency
 

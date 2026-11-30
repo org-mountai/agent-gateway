@@ -1,7 +1,9 @@
-# Phase 1 implementation notes
+# Implementation notes
 
-Status: phase 1 implemented, 2026-11-30. Protocol harness only — no model, no
-provider, no Pi adapter.
+Status: phase 1 protocol harness and phase 2 Pi adapter complete, 2026-11-30.
+The default `npm start` still serves the deterministic fake runtime; a real
+provider is an explicit deployment composition. Phase 3 (a real model with no
+external effects) is the next step and has not been run.
 
 ## Toolchain, pinned
 
@@ -11,7 +13,8 @@ provider, no Pi adapter.
 | TypeScript | `7.0.2` (dev, exact) | type check only (`tsc --noEmit`), never emitted |
 | @types/node | `26.6.11` (dev, exact) | Node API types |
 | test runner | `node:test` (built in) | no test framework dependency |
-| runtime dependencies | **none** | the core talks HTTP, crypto and timers only |
+| runtime dependencies | **none for the phase-1 core** | the core and the standalone harness talk HTTP, crypto and timers only |
+| Pi SDK (phase 2 adapter only) | `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core`, both `1.7.0` exact | see *Pi adapter spike* below |
 
 `node --test` discovers every `tests/*.test.ts` file without a pattern
 (verified; the same tests run with and without the glob).
@@ -42,9 +45,167 @@ src/
     json.ts           chat.completion encoding
     sse.ts            chat.completion.chunk encoding, recording and replay
   runtimes/fake.ts    deterministic runtime, the executable protocol spec
+  runtimes/pi.ts      phase-2 Pi adapter, one low-level Agent per turn
+  runtimes/pi-provider.ts   explicit composition for a real OpenAI-chat endpoint
 client/reference-client.ts   standalone client with tool loop, record, replay
 tests/                 contract tests at the HTTP seam
+tests/pi-upstream.ts   fake upstream model on Pi's official faux provider
+tests/pi-adapter.test.ts     Pi adapter contract: suspend, forward, resume by id
 ```
+
+## Pi adapter (phase 2)
+
+`src/runtimes/pi.ts` is an additive second runtime. It does not change
+`AgentRuntime` semantics, the wire encoding or any phase-1 test; the only core
+addition is the optional `RuntimeConversation.pendingToolCalls()` capability.
+
+Dependencies, pinned exactly:
+
+| Package | Version | Why |
+|---|---|---|
+| `@earendil-works/pi-agent-core` | `1.7.0` | the low-level `Agent`, its tool hooks and the turn loop |
+| `@earendil-works/pi-ai` | `1.7.0` | Pi message types, `Models`, and the official `fauxProvider()` for the fake upstream |
+| `@earendil-works/pi-coding-agent` | `1.7.0` | `SessionManager` (native session files), `convertToLlm`, and the exported compaction primitives |
+
+`AgentSession` is deliberately **not** used: it pulls extension, settings and
+resource discovery, and it cannot be driven by a fake upstream because
+`ModelRuntime` offers no provider injection. The adapter uses the low-level
+`Agent` plus `SessionManager` instead.
+
+### Native session per conversation
+
+`storeDir` is a deployment-supplied private directory. Each conversation key
+gets `conversations/<sha256(key)>/` with `sessions/` (Pi JSONL) and
+`conversation.json` (routing metadata only):
+
+```json
+{ "version": 1, "sessionFile": "…jsonl", "pendingToolCalls": [ { "id", "name", "arguments", "assistantEntryId" } ] }
+```
+
+What lands in the JSONL: each user turn once, each assistant message once
+(verbatim, including provider replay metadata), the suspend placeholder tool
+result once, and the client's real tool results once after branching. The system
+prompt is never stored — it is rebuilt from the deployment option for every run.
+Client `system`/`developer` content is folded into the delivered user turn and
+never becomes a stored system message.
+
+Turn selection from the client request:
+
+- no native session: import the history prefix, then run the new suffix;
+- session plus pending calls and trailing tool results: `branch` back to the
+  assistant entry and append the client's real results (`isError: false`), which
+  replaces the placeholder outside the active branch;
+- session plus new input: append only the suffix after the last assistant/tool
+  message. The request may be a delta containing just the new user message, or
+  the full history; either way old turns are never re-imported. Several new
+  user/context messages in one request are all processed;
+- session plus new input while a call is pending: a deliberate branch change. The
+  native session is reset and rebuilt from what the client sent; no silent merge.
+
+Server tools, sampling options, the step budget and the ownership invariants are
+unchanged by the persistence path.
+
+### Compaction
+
+`compaction: { enabled, reserveTokens, keepRecentTokens }` is an explicit
+deployment option; defaults come from Pi's `DEFAULT_COMPACTION_SETTINGS`, never
+from Pi settings files. The adapter compacts only at the start of a turn and only
+when no client call is pending, so a cut point can never separate a call from the
+result it waits for.
+
+At that point it estimates the projected context (`estimateTokens`), asks
+`shouldCompact` against the model's context window, picks the cut with
+`findCutPoint`, builds the preparation from `sessionEntryToContextMessages`, and
+calls Pi's exported `compact()` with the same stream function. The result is
+appended with `appendCompaction`. `convertToLlm` from `pi-coding-agent` is what
+turns the checkpoint into a model message.
+
+`prepareCompaction` is not exported by the package, so the cut-point and
+turn-prefix selection here is adapter glue around exported primitives; the
+summarization prompt, retry and checkpoint format are Pi's. A failing
+summarization is not fatal: the turn continues with the uncompacted context.
+
+### Persistence boundaries
+
+- Writes happen only for a successful turn. A failed or aborted turn leaves no
+  trace, so a client retry cannot duplicate it.
+- The crash order is: native session append, then sidecar rename. A crash between
+  them is handled by an idempotence check (results already on the active branch
+  are not appended again). There is **no** exactly-once guarantee: a crash after
+  the provider answered and before persistence loses that turn, and a crash after
+  persistence but before the response reaches the client makes a naive retry
+  repeat it. Clients that need strict replay use `Idempotency-Key`.
+- The conversation lock is in-process only. Two gateway processes serving the same
+  conversation key are unsupported and would corrupt the native session.
+- Retention and deletion of `storeDir` are deployment duties; the gateway makes
+  no retention claim.
+
+The null-dependency statement above describes the phase-1 core and the
+standalone harness. After the adapter is installed the repository as a whole has
+those three runtime dependencies; a deployment that only runs the protocol
+harness can still run without them.
+
+How the adapter addresses the difficult boundary:
+
+- One low-level `Agent` per turn on top of a native Pi session per conversation
+  (see above). Provider-owned replay metadata and the pending tool-call id
+  survive a real gateway/runtime restart; the wire contract is unchanged.
+- Client tools are registered so the model sees their schemas, and
+  `beforeToolCall` blocks them with `terminate`. Pi then ends the run after the
+  tool batch instead of executing anything or asking the provider again.
+- Only client-owned tool calls are emitted, once per tool-call id. A server tool
+  that ran, or an unknown name that Pi repaired, never appears as a client call.
+- A later request that carries the matching result continues the same Pi
+  conversation. Two calls in one assistant message resume with both results; the
+  adapter only claims parallel calls because that round trip is tested.
+- A prompt without the pending result is a deliberate branch change: the
+  transcript is rebuilt from what the client sent, so no unanswered tool call
+  reaches the model.
+- `system`/`developer` content from the client is context data, not authority.
+  It is folded into the client's first user turn inside one
+  `<client_context source="client">` block, so exactly one system message — the
+  server-owned policy — reaches the model.
+- `maxSteps` (default **8**) bounds provider requests per turn. Pi repairs
+  invalid tool arguments itself and asks the provider again, so the budget counts
+  every request, not just client-visible turns. Exceeding it fails the turn with
+  `step_budget_exceeded`; it never looks like a completed answer.
+- `max_tokens`, `temperature` and `tool_choice` travel from the request through
+  `RuntimeInput` into Pi's `SimpleStreamOptions` by wrapping the stream function
+  (Pi's `Agent` does not forward sampling options itself). Unset values stay
+  unset; nothing is invented. Pi 1.7.0 models only `auto` and `none` as neutral
+  tool selection, so `required` or a named tool is refused by the HTTP parser
+  with `400 unsupported_parameter` (param `tool_choice`) before any runtime
+  starts. The adapter additionally fails with `unsupported_tool_choice` if such a
+  value ever reaches it directly.
+- A client disconnect aborts the Pi run (the faux upstream and a real provider
+  both see the signal). The turn ends as `request_aborted`, never as a
+  completed answer, and the conversation lease is released.
+- Server tools are an explicit `serverTools` option on the adapter: name,
+  description, JSON Schema and a server-side `execute`. They are reported with
+  `server_tool.started`/`server_tool.finished`, produce no OpenAI `tool_call` on
+  the wire, and their result continues the turn. Nothing is discovered from the
+  filesystem or a vault. A client tool with the same name is rejected per
+  request instead of guessing an owner.
+
+Known boundaries this slice does not claim:
+
+- Pi validates tool arguments against the client's JSON Schema before the hook
+  runs. Invalid arguments (or an unknown tool name) become a Pi-side error tool
+  result and one extra provider request; the client never sees that call. The
+  step budget bounds the loop; a real client still needs a sane limit.
+- Pi's blocked call leaves a placeholder tool result with `isError: true`. On
+  resume the adapter branches back to the assistant entry and appends the client's
+  real result, so the active branch has no `isError` legacy and the placeholder
+  only remains on an abandoned branch. `context_edit` is not used because it
+  cannot change `isError`. Provider replay metadata is only preserved for turns
+  that live in the native session; on a deliberate branch reset the history is
+  rebuilt from the client transcript and that metadata is gone.
+- Compaction depends on the adapter's token estimate, not on a provider-reported
+  usage number; a very large single message can therefore compact earlier or
+  later than a provider would.
+- The native session is keyed by the gateway conversation key. A client that
+  omits `X-Agent-Conversation-Id` starts a different conversation per derived
+  key and therefore cannot use native continuity.
 
 ## Test seams
 
@@ -99,8 +260,11 @@ green on its first run. It is regression protection, not a red→green cycle.
     already contain the first turn's result. Different principals or models share
     no key and never block each other. The lease is released when the turn ends,
     including on cancellation and timeout.
-11. **State is in memory.** A restart loses conversations, leases and idempotency
-    records. This is phase 1, not a durable service.
+11. **Operational state is in memory; conversation state is native.** Leases,
+    idempotency records and the core's conversation registry do not survive a
+    restart. The Pi adapter keeps native sessions on disk under `storeDir`, so a
+    restarted gateway can resume a suspended call by asking the runtime. This is
+    not a durable multi-process service.
 
 ## Wire deviations from OpenAI, on purpose
 
@@ -113,21 +277,29 @@ green on its first run. It is regression protection, not a red→green cycle.
 - Reasoning is emitted only as `reasoning_content` (SSE delta and message field).
   `reasoning` and `reasoning_details` are never emitted, because some clients
   render duplicates.
-- `max_tokens`, `temperature`, `tool_choice`, `metadata`, `user` are validated and
-  then not forwarded: phase 1 has no model to forward them to.
+- `max_tokens`, `temperature` and `tool_choice` (`auto`/`none`) are validated and
+  forwarded to the runtime; `metadata` and `user` are still validated and not
+  forwarded. Phase 1 had no model, so the fake runtime ignores them.
 
-## Not implemented (phase 1 boundary)
+## Not implemented / remaining boundaries
 
-- No Pi adapter, no provider, no API key, no real model.
-- No server tools and no tool-execution policy.
-- No persistence, no multi-process coordination, no rate limiting.
-- No Responses API, no Anthropic or Gemini protocol, no image/audio input.
-- No Minis configuration and no changes to any client's defaults.
+- No real provider handshake has been run. `src/runtimes/pi-provider.ts` builds
+  the runtime from explicit options, and only construction and failure modes are
+  tested; no request has left the machine. `npm start` still serves the fake
+  runtime and the real mode must be composed deliberately.
+- No multi-process coordination: conversation leases and idempotency records are
+  per process, and two processes on one conversation key would corrupt the native
+  session.
+- No retention policy: `storeDir` growth and deletion are deployment duties.
+- No Minis or other client configuration, no Responses/Anthropic/Gemini
+  client protocol, no image or audio input.
+- No measured behavior for a provider that rejects unusual tool-call history, and
+  no claim that every OpenAI-compatible upstream accepts the same replay shape.
 
 ## Running it
 
 ```sh
-npm test                # 30 contract tests, node:test
+npm test                # 60 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start

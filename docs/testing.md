@@ -1,6 +1,7 @@
 # Verification strategy
 
-Status: planned, 2026-11-30
+Status: layers 1 and 2 implemented and green, 2026-11-30. Layers 3 and 4 have not
+been run.
 
 ## Layers
 
@@ -37,6 +38,26 @@ Store sanitized request/response fixtures for:
 
 Assertions cover both the wire response and the invariant that a client tool
 never runs on the server.
+
+## Implemented evidence
+
+| Case | Where |
+|---|---|
+| suspend one client tool, resume by id | `tests/pi-adapter.test.ts`, `tests/pi-http.test.ts` |
+| two client calls in one turn, both results resumed | `tests/pi-adapter.test.ts` |
+| abandoned pending call leaves no unanswered tool call | `tests/pi-adapter.test.ts` |
+| native session survives a gateway and runtime restart (pending id plus `thoughtSignature`) | `tests/pi-http.test.ts` |
+| delta request without resent history | `tests/pi-adapter.test.ts` |
+| resent history is never imported twice | `tests/pi-adapter.test.ts` |
+| aborted turn writes nothing, retry lands once | `tests/pi-adapter.test.ts` |
+| compaction at turn start, checkpoint survives restart | `tests/pi-adapter.test.ts` |
+| step budget caps provider requests | `tests/pi-adapter.test.ts` |
+| tool choice without a neutral meaning is refused before the runtime | `tests/validation.test.ts`, `tests/pi-http.test.ts` |
+| provider composition is explicit and performs no network call | `tests/pi-provider.test.ts` |
+
+The fake upstream is Pi's own `fauxProvider`, so these run through the real agent
+loop, the real tool hooks and the real provider stream function. Only the model
+is scripted. None of this replaces layer 3.
 
 ## Real-client safety rehearsal
 
