@@ -88,7 +88,7 @@ still open.
 5. Fetch only the configured logical model list.
 6. Start an isolated test conversation using that model explicitly.
 7. Test text, then one reviewed harmless native tool.
-8. Not done: repeat with Bifrost as the custom OpenAI provider route.
+8. Done: repeated with Bifrost as the custom OpenAI provider route.
 9. Keep the existing provider/default group untouched until the user accepts
    the result.
 
@@ -185,6 +185,30 @@ scope in its routing metadata, so the same header-less result is matched to exac
 one conversation after a restart; the scope still comes first, and an ambiguous or
 unknown call set stays `409`. Reopening a conversation after restarting the client
 already worked before that change.
+
+## GUI acceptance
+
+Final acceptance run, 2026-11-30, in the real client rather than through its CLI.
+Recorded as behaviour only: no conversation contents, device values, session
+identifiers or credentials.
+
+Green in the GUI, on the direct route and through Bifrost:
+
+- **reopen** — leaving a conversation and opening it again continues it instead of
+  branching;
+- **abort** — cancelling a streamed answer leaves the conversation usable, including
+  repeated aborts inside the same conversation;
+- **reconnect** — after the client or the gateway restarted, the waiting tool result
+  still resumed the conversation;
+- **tool round trip** — the device tool ran on the phone and its result came back
+  through the proxy.
+
+Two defects were exposed by these tests and are fixed and re-verified: a resent
+transcript arrived with text content parts and was refused
+([details](#content-parts-after-an-abort)), and a tool result arriving after a
+restart could not be attributed to a conversation
+([details](#restart-and-reconnect)). The client's own agent loop, memory and
+device execution were untouched throughout.
 
 ## Reasoning effort
 

@@ -1,10 +1,10 @@
 # Bifrost integration notes and test plan
 
-Status: **measured once, 2026-11-30**, through a real Bifrost instance in front of
-a development gateway. A real Open Minis conversation answered text and executed
-one device tool round trip through it. Sections 1–4 keep the configuration and the
-reasoning behind it; section 5 records what that run established and what it did
-not. **The deployed Bifrost version is still unknown** — the operator administered
+Status: **measured, 2026-11-30**, through a real Bifrost instance in front of a
+development gateway. A real Open Minis conversation answered text, executed one
+device tool round trip, then reopened, was aborted repeatedly and reconnected —
+all through it. Sections 1–4 keep the configuration and the reasoning behind it;
+section 5 records what those runs established and what they did not. **The deployed Bifrost version is still unknown** — the operator administered
 it through Bifrost's own admin surface, and no version string was recorded. Treat
 every statement as belonging to an unnamed build.
 
@@ -177,13 +177,16 @@ content logging" means checking all of them, keeping
 | normalised response shape (`extra_fields`, rebuilt body) | harmless for this client in this test |
 | `reasoning_effort` in the path | inert exactly as documented: accepted, nothing forwarded, the server default stands |
 | rate limits | a token-based `429` was real and enforced; the test key's token budget was raised afterwards, the request limit kept |
+| reopening a conversation | green; the conversation continued instead of branching |
+| cancellation, including repeated aborts | green; each abort left the conversation usable |
+| reconnect | green; the recovered turn answered normally |
+| resent full transcript (text parts, renamed historical call ids) | green after the two fixes those cases forced |
 
 ### 5.3 Not measured
 
-- Reopening a conversation, cancellation from the client and reconnect over the
-  Bifrost path.
-- Reasoning aliases with an upstream that actually emits reasoning — the duplicate
-  risk in section 2 is therefore still a prediction, not an observation.
+- Reasoning aliases with an upstream that actually emits reasoning. The duplicate
+  risk in section 2 is still a prediction: this deployment produced no reasoning for
+  the client, so the client's parser never saw two spellings of the same text.
 - `model_retrieve`, the `stream_options` permutations, conflicting token limits,
   upstream error mapping and retry behaviour through the proxy.
 - Cost, and therefore any dollar budget: no pricing exists for the logical model, so

@@ -19,8 +19,10 @@ the gateway core. A deployment supplies those through configuration and plugins.
 
 ## Status
 
-**Phases 1–4 verified, phases 3–4 for one real upstream only, on the direct
-Tailnet path.** A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
+**Phases 1–4 complete, phases 3–4 for one real upstream only.** Phase 4 was
+accepted in the real Open Minis client on both routes — directly and through
+Bifrost — including conversation continuity, cancellation and reconnect. Phase 5
+is not started. A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
 and `POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs
 the deterministic fake runtime; a real model is composed only with
 `AGENT_GATEWAY_RUNTIME=pi`.
@@ -46,15 +48,16 @@ field name, `stream_options`, and tool results arriving without a conversation
 header (see [the API contract](docs/api-contract.md) and
 [the Open Minis notes](docs/integrations/open-minis.md)).
 
-The Bifrost route was then measured once with the same client: a real text chat
-and one real device tool round trip ran through a custom OpenAI-base provider in
-front of this gateway, with the client holding only a least-privilege virtual key.
-Streaming, `[DONE]`, usage, tool-call ids and the resume **without** a conversation
-header all survived the proxy, and the normalised response shape was harmless for
-this client. `reasoning_effort` stayed inert. Not exercised there: reopening a
-chat, cancellation, reconnect, and reasoning aliases against an upstream that
-actually emits reasoning. Bifrost's cost is unknown for a logical model with no
-price, so rate limits — not budgets — are the enforced bound. See
+The same conversation set then ran through a Bifrost custom OpenAI-base provider
+in front of this gateway, with the client holding only a least-privilege virtual
+key: text, streaming, `[DONE]`, usage, tool-call ids, the resume **without** a
+conversation header, reopening the chat, repeated aborts and reconnect all
+succeeded, and the normalised response shape was harmless for this client.
+`reasoning_effort` stayed inert. Those GUI tests found two real defects, both fixed
+and re-verified: text content parts in a resent transcript, and recovery of a turn
+across a client or gateway restart. Still unexercised: reasoning aliases against an
+upstream that actually emits reasoning. Bifrost's cost is unknown for a logical
+model with no price, so rate limits — not budgets — are the enforced bound. See
 [the Bifrost notes](docs/integrations/bifrost.md).
 
 ```sh

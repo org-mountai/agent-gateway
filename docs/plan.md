@@ -2,9 +2,10 @@
 
 Status: phase 0 complete, phase 1 implemented (protocol harness), phase 2
 implemented and proven against a fake upstream model, phase 3 executed once for
-one real upstream in a local development environment, phase 4 exit reached with
-the real Open Minis client on the direct Tailnet path, and the Bifrost proxy route
-measured with the same client; phase 5 is open, 2026-11-30
+one real upstream in a local development environment, and **phase 4 fully
+accepted** with the real Open Minis client on both routes — direct and through
+Bifrost — including continuity, cancellation and reconnect. Phase 5 is not
+started, 2026-11-30
 
 ## Guiding constraint
 
@@ -154,12 +155,20 @@ administered through its own surface; the deployed version was not recorded. The
 configuration, the no-transparency finding, the measured results and the open gaps
 are in [the Bifrost notes](integrations/bifrost.md).
 
-Still open, as separate steps:
+**Items 4 and 5 are reached as well — GUI acceptance, 2026-11-30.** Reopening a
+conversation, cancellation (including repeated aborts inside one conversation) and
+reconnect all succeeded in the real client, and the tool round trip was repeated
+through the proxy after the two defects those tests exposed were fixed (text
+content parts, and recovery of a turn across a client or gateway restart). Phase 4
+is therefore accepted on both routes.
 
-- items 4 and 5 above: continuity after reopening the chat, cancellation and
-  reconnect behaviour through the real client UI — on either route;
-- reasoning aliases against an upstream that actually emits reasoning, which is the
-  one known client regression the proxy path could still trigger.
+Not claimed by this exit, and deliberately left as verification work rather than a
+phase blocker:
+
+- reasoning aliases against an upstream that actually emits reasoning — the one
+  known client regression the proxy path could still trigger;
+- `model_retrieve`, upstream error mapping, retry behaviour and cost through the
+  proxy — see [the Bifrost notes](integrations/bifrost.md#53-not-measured).
 
 ## Phase 5 — companion deployment adapter
 

@@ -1,12 +1,11 @@
 # Verification strategy
 
-Status: layers 1–4 green for one upstream on the direct Tailnet path, 2026-11-30.
-Layer 4 covered text and one read-only device tool through the real Open Minis
-client. The optional proxy layer was then measured once with the same client:
-text, streaming, `[DONE]`, usage, one device tool round trip and the resume without
-a conversation header all survived Bifrost. Reopening a chat, cancellation,
-reconnect and reasoning aliases against a reasoning-emitting upstream were not
-exercised there.
+Status: layers 1–4 green for one upstream, 2026-11-30, including the optional
+proxy layer. Layer 4 covered text and one read-only device tool through the real
+Open Minis client on the direct route. Layer 4b repeated it through Bifrost, and
+the GUI cases — reopening a conversation, cancellation with repeated aborts, and
+reconnect — are green on both routes. Only reasoning aliases against an upstream
+that actually emits reasoning remain unexercised.
 
 ## Layers
 
@@ -122,10 +121,12 @@ Covered:
    defects now fixed (token-limit field name, `stream_options`, tool results with
    no conversation header).
 
-Not covered by this layer: cancellation, conversation continuity after reopening
-the chat, offline behaviour and delta rendering in the client UI. The recording
-rules in the rehearsal section below still apply: no device payloads, message
-contents, session identifiers, credentials or host addresses.
+Not covered by this layer *at the time*: cancellation, conversation continuity
+after reopening the chat, offline behaviour and delta rendering in the client UI.
+The first three were added later by the GUI acceptance recorded under layer 4b;
+offline behaviour and delta rendering remain unmeasured. The recording rules in the
+rehearsal section below still apply: no device payloads, message contents, session
+identifiers, credentials or host addresses.
 
 ## Layer 4b: real client through the proxy
 
@@ -133,21 +134,20 @@ Measured once, 2026-11-30, with the same client and service as layer 4, over a
 Bifrost custom OpenAI-base provider. The client held only a least-privilege
 virtual key; Bifrost reached the gateway with its own service credential.
 
-Covered: model discovery as the provider-qualified logical model, non-streaming
-JSON, streamed text with one terminating `[DONE]` and usage, and one real device
-tool call whose result resumed the conversation **without** a conversation header.
-A separate GUI check reopening a conversation after a client restart also
-succeeded; it is recorded without a route claim, because the two were not measured
-together.
+Covered and green: model discovery as the provider-qualified logical model,
+non-streaming JSON, streamed text with one terminating `[DONE]` and usage, one
+real device tool call whose result resumed the conversation **without** a
+conversation header, reopening a conversation, cancellation (repeated aborts inside
+one conversation) and reconnect. The abort and reopen cases were re-run after the
+two defects they exposed were fixed — text content parts and recovery of a turn
+across a client or gateway restart — and they pass with those fixes in place.
 Bifrost's rebuilt response shape (`extra_fields` and friends) was harmless for this
 client, a token-based rate limit returned a real `429`, and `reasoning_effort`
 stayed inert as documented in the [API contract](api-contract.md#reasoning-effort).
 
-Not covered: cancellation and reconnect, both of which need re-testing after the
-content-part parsing fix and the restart recovery in the evidence table;
-`model_retrieve`; error mapping and retries; reasoning aliases against an upstream
-that emits reasoning; cost. The Bifrost version was not recorded, so these results
-belong to an unnamed build. Details:
+Not covered: reasoning aliases against an upstream that emits reasoning;
+`model_retrieve`; error mapping and retries through the proxy; cost. The Bifrost
+version was not recorded, so these results belong to an unnamed build. Details:
 [the Bifrost notes](integrations/bifrost.md).
 
 ## Real-client safety rehearsal
