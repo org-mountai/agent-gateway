@@ -644,6 +644,127 @@ test("an allow symlink whose real root is denied contributes no search result", 
   assert.deepEqual(payload["results"], [], "an allow entry does not outrank a denial");
 });
 
+const EXCLUDED = "The requested path is excluded from the vault.";
+
+/**
+ * Deny is decided on the configured names, before anything is resolved or
+ * touched.
+ *
+ * A deployment export may leave a denied path empty or remove it after startup.
+ * The answer must not change because of that: "excluded" is a statement about the
+ * configuration, "does not exist" is a statement about the tree — and the second
+ * one, applied to a denied path, tells the caller what the deny list is hiding.
+ */
+test("a denied path is excluded before its existence is checked", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY });
+
+  /** Asserts the exact neutral message, so the two deny paths cannot drift apart. */
+  const excluded = async (path: string, label: string): Promise<void> => {
+    await assert.rejects(
+      tool(tools, "vault_read").execute({ path }, {
+        signal: new AbortController().signal,
+        budget: createServerToolBudget(),
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error, label);
+        assert.equal(error.message, EXCLUDED, `${label}: the neutral, existence-free answer`);
+        assert.equal(error.message.includes(created.root), false, `${label}: no absolute path`);
+        assert.equal(error.message.includes("alpha"), false, `${label}: no content`);
+        for (const entry of DENY) {
+          assert.equal(error.message.includes(entry), false, `${label}: no deny entry`);
+        }
+        return true;
+      },
+      label,
+    );
+  };
+
+  // The real deployment case: the directory is excluded and empty, or a file
+  // inside it is gone. Both used to answer "does not exist" and so disclosed that
+  // the excluded path had no content at that moment.
+  await excluded("notes/internal/gone.md", "missing file in an excluded directory");
+  await excluded("notes/internal", "the excluded directory itself");
+
+  // A denied single file that existed at startup and was removed afterwards.
+  unlinkSync(join(created.root, "other", "c.md"));
+  await excluded("other/c.md", "denied file removed after startup");
+
+  // Still excluded when it exists, and still excluded below it.
+  await excluded("notes/internal/ledger.md", "existing denied file");
+  await excluded("restricted/x.md", "existing denied file in a denied tree");
+});
+
+test("only a denied path skips the existence check", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY });
+
+  // Everything that is not denied keeps the phase-4 answer: the path is checked,
+  // then refused as absent. Nothing about that becomes "excluded".
+  for (const path of ["notes/missing.md", "notes/open/missing.md", "nowhere/at/all.md", "notes/missing/deep.md"]) {
+    await assert.rejects(
+      tool(tools, "vault_read").execute(
+        { path },
+        { signal: new AbortController().signal, budget: createServerToolBudget() },
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.notEqual(error.message, EXCLUDED, `${path} is not excluded, it is absent`);
+        assert.match(error.message, /does not exist/i, `${path} keeps the not-found answer`);
+        return true;
+      },
+      path,
+    );
+  }
+});
+
+test("an alias to a denied path is excluded whether or not its target exists", async () => {
+  const created = denyFixture();
+  symlinkSync(join(created.root, "other", "c.md"), join(created.root, "notes", "alias.md"));
+  symlinkSync(join(created.root, "notes", "internal"), join(created.root, "notes", "alias-dir"));
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY });
+
+  // The request string is not denied, the resolved path is: the real-path check
+  // stays in force after the name check.
+  for (const path of ["notes/alias.md", "notes/alias-dir/ledger.md", "notes/alias-dir/gone.md"]) {
+    await assert.rejects(
+      tool(tools, "vault_read").execute(
+        { path },
+        { signal: new AbortController().signal, budget: createServerToolBudget() },
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, EXCLUDED, `${path} resolves to an excluded path`);
+        return true;
+      },
+      path,
+    );
+  }
+});
+
+test("an excluded search scope contributes nothing before it is resolved", async () => {
+  const created = denyFixture();
+  const tools = createVaultTools({ root: created.root, allow: ["."], deny: DENY, maxSearchFileBytes: 4_096 });
+
+  // Excluded and absent, excluded and present: both answer with no hits, neither
+  // with "does not exist".
+  for (const path of ["notes/internal/gone", "notes/internal", "other/c.md", "restricted/x.md"]) {
+    const { payload } = await run(tools, "vault_search", { query: "alpha", path });
+    assert.deepEqual(payload["results"], [], `${path} contributes nothing`);
+    assert.equal(payload["truncated"], false);
+  }
+
+  // A scope that is not excluded still reports its absence.
+  await assert.rejects(
+    tool(tools, "vault_search").execute(
+      { query: "alpha", path: "notes/missing" },
+      { signal: new AbortController().signal, budget: createServerToolBudget() },
+    ),
+    /does not exist/i,
+    "an absent scope that is not excluded is still an error",
+  );
+});
+
 test("a deny entry is normalized like an allow entry", async () => {
   const created = denyFixture();
   // Operators write these forms; all four name the same path.

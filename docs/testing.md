@@ -7,7 +7,7 @@ the GUI cases — reopening a conversation, cancellation with repeated aborts, a
 reconnect — are green on both routes. Only reasoning aliases against an upstream
 that actually emits reasoning remain unexercised. The phase-5 slice (prompt file,
 read-only knowledge root, per-turn result budget, reserved tool names) is covered
-by layer 2 only: 157 contract tests, no real checkout and no deployment.
+by layer 2 only: 161 contract tests, no real checkout and no deployment.
 
 ## Layers
 
@@ -76,6 +76,7 @@ never runs on the server.
 | search prunes a denied subtree before the walk (no scan budget spent), skips denied files, drops a denied scope, and reports no file twice | `tests/vault-tools.test.ts` |
 | the deny list is fail-closed: missing, absolute, escaping or outside-the-root entry stops startup without naming a path | `tests/vault-tools.test.ts`, `tests/composition.test.ts` |
 | the deny list is optional, parsed from its variable, and actually reaches the adapter | `tests/composition.test.ts` |
+| deny is decided before existence and before kind: an excluded path that is empty, removed or never there answers one neutral message, a non-excluded missing path still reports absence, and an aliased or removed-target denial stays excluded | `tests/vault-tools.test.ts` |
 | vault search is deterministic, literal and bounded, and reports why it stopped | `tests/vault-tools.test.ts` |
 | search matches case-insensitively across scripts and does not fold `ß` into `ss` | `tests/vault-tools.test.ts` |
 | a single allowlisted file scope keeps the binary and unreadable skip, neutral | `tests/vault-tools.test.ts` |

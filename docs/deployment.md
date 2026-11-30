@@ -175,6 +175,14 @@ Rules the code enforces, not the prompt:
   `notes/internals`, and an alias cannot be used to reach the denied path.
   `vault_read` refuses a denied path; `vault_search` prunes a denied subtree
   before walking it, so a denied region costs no scan budget and produces no hit.
+- **Deny is decided before existence.** A request that names an excluded path is
+  answered from the configuration, without touching the filesystem: one neutral
+  message, identical whether that path is full, empty or already removed from the
+  export. Deny also outranks the kind of a path, so an excluded directory is
+  `excluded`, not `not a file`. Only a path the deny list does not claim gets an
+  absence answer — which keeps an export that empties or removes excluded paths
+  from disclosing what is (or is not) inside them. An excluded search scope
+  likewise contributes no hits whether or not it still exists.
 - **Fail-closed startup.** Root without allowlist, allowlist without root, an
   empty allowlist, a missing entry, an absolute entry or an entry that resolves
   outside the root all stop the process. The same holds for every deny entry, and

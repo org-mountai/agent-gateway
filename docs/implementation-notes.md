@@ -325,6 +325,15 @@ Decisions worth remembering:
    denied region has none; the alternative would make the tool an oracle for what
    the operator excluded. Deny is generic on purpose: the adapter knows no secret
    name, and no path or entry from any list appears in an error.
+   The decision is two-step and deny comes first: the *configured names* decide
+   before any path is resolved, so an excluded path answers one neutral message
+   whether it is full, empty or gone — an export that empties or removes excluded
+   paths must not be visible through the answer. Deny also outranks the kind of a
+   path. The real-path form of the same list decides again after `realpath`, which
+   is what keeps an alias denied; when resolution fails, the deepest existing
+   ancestor decides, so a removed file below an excluded directory stays excluded
+   instead of turning into an absence. A path the list does not claim keeps its
+   phase-4 answer: allowlist refusal, absence, or the wrong kind.
 5. **No index, no cache, no mirror.** Search is a literal case-insensitive scan of
    the allowlisted tree. Cost is proportional to that tree, which is why the scan
    has file, hit, time and byte bounds and reports *why* it stopped
@@ -548,7 +557,7 @@ green on its first run. It is regression protection, not a red→green cycle.
 ## Running it
 
 ```sh
-npm test                # 157 contract tests, node:test
+npm test                # 161 contract tests, node:test
 npm run typecheck       # tsc --noEmit, strict, erasable syntax only
 
 AGENT_GATEWAY_TOKEN=<credential> npm start

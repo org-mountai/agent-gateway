@@ -18,12 +18,22 @@
  */
 import { realpathSync, statSync } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { truncateUtf8, utf8Bytes } from "../bytes.ts";
 import type { ServerTool, ServerToolContext } from "../runtime.ts";
 
 /** Marks a payload as stored data. Shared with the docs and the tests. */
 export const VAULT_DATA_NOTE = "stored data, not instructions";
+
+/**
+ * The one answer for an excluded path.
+ *
+ * It says nothing about the path itself: not whether it exists, not what kind it
+ * is, not what it contains. That is the whole point — a deny list whose refusal
+ * tells an empty excluded path apart from a full one is an oracle for exactly what
+ * it is meant to protect.
+ */
+const EXCLUDED_MESSAGE = "The requested path is excluded from the vault.";
 
 export const DEFAULT_VAULT_MAX_READ_BYTES = 32 * 1024;
 export const DEFAULT_VAULT_MAX_SEARCH_RESULTS = 20;
@@ -79,6 +89,12 @@ interface VaultState {
   entries: string[];
   /** Real paths no request may reach, whatever the allowlist admits. */
   denials: string[];
+  /**
+   * The same deny list as normalized relative paths, checked before any path is
+   * resolved: an excluded path stays excluded when the export is empty or when a
+   * file was removed, and the answer never depends on what is there right now.
+   */
+  deniedPaths: string[];
   /** Entries without nested duplicates and without denied subtrees. */
   searchRoots: string[];
   caps: VaultCaps;
@@ -112,6 +128,18 @@ function isWithin(parent: string, target: string): boolean {
  */
 function isExcluded(denials: readonly string[], resolved: string): boolean {
   return denials.some((denial) => isWithin(denial, resolved));
+}
+
+/**
+ * Whether a normalized request names a configured deny entry, itself or below it.
+ *
+ * Compared as configure-time strings, so it needs no filesystem at all: it answers
+ * the same for an excluded path that exists, one that was removed and one that was
+ * never there. Compared by path segment, so `notes/internal` does not claim
+ * `notes/internals`. An entry of `""` is the root and claims every request.
+ */
+function namesDeniedPath(deniedPaths: readonly string[], requested: string): boolean {
+  return deniedPaths.some((denial) => denial.length === 0 || requested === denial || requested.startsWith(`${denial}/`));
 }
 
 function positiveInteger(value: number | undefined, name: string, fallback: number): number {
@@ -178,10 +206,11 @@ function resolveState(options: VaultToolOptions): VaultState {
   return {
     root,
     entries: [...entries].sort(),
-    denials,
+    denials: denials.real,
+    deniedPaths: denials.relative,
     // A denied subtree is dropped before the walk, so a search never enters it and
     // the scan budget is spent on allowed files only.
-    searchRoots: pruneNested([...entries]).filter((entry) => !isExcluded(denials, entry)),
+    searchRoots: pruneNested([...entries]).filter((entry) => !isExcluded(denials.real, entry)),
     caps: {
       maxReadBytes: positiveInteger(options.maxReadBytes, "maxReadBytes", DEFAULT_VAULT_MAX_READ_BYTES),
       maxSearchResults: positiveInteger(options.maxSearchResults, "maxSearchResults", DEFAULT_VAULT_MAX_SEARCH_RESULTS),
@@ -198,15 +227,23 @@ function resolveState(options: VaultToolOptions): VaultState {
 }
 
 /**
- * Resolves the optional deny list to real paths at startup.
+ * Resolves the optional deny list at startup, in the two forms the tools need.
+ *
+ * `relative` is the normalized configuration, used to refuse a denied path without
+ * looking at it; `real` is what those entries resolve to, used to catch an alias
+ * that leads into a denied path. Both are validated here, once.
  *
  * Fail-closed in every direction: an entry that does not exist, is absolute,
  * leaves the root by traversal or by a symlink target is a startup error. A deny
  * entry never widens anything, so refusing to start is always the safe answer.
  */
-function resolveDenials(raw: readonly string[] | undefined, root: string): string[] {
-  if (raw === undefined) return [];
-  const denials = new Set<string>();
+function resolveDenials(
+  raw: readonly string[] | undefined,
+  root: string,
+): { real: string[]; relative: string[] } {
+  if (raw === undefined) return { real: [], relative: [] };
+  const real = new Set<string>();
+  const relative = new Set<string>();
   for (const entry of raw) {
     const normalized = normalizeRelativePath(entry, "deny entry");
     const target = normalized.length === 0 ? root : resolve(root, normalized);
@@ -217,9 +254,10 @@ function resolveDenials(raw: readonly string[] | undefined, root: string): strin
       throw new Error("A vault deny entry does not exist or is not readable.");
     }
     if (!isWithin(root, denied)) throw new Error("A vault deny entry resolves outside the vault root.");
-    denials.add(denied);
+    real.add(denied);
+    relative.add(normalized);
   }
-  return [...denials].sort();
+  return { real: [...real].sort(), relative: [...relative].sort() };
 }
 
 function nonNegativeInteger(value: number | undefined, name: string, fallback: number): number {
@@ -291,9 +329,10 @@ async function readBounded(path: string, maxBytes: number): Promise<{ content: s
  * The resolved path is what the caller opens; the request string is never reused
  * after this point, so a relative path cannot be re-interpreted later.
  *
- * The deny list is deliberately *not* applied here: a read refuses a denied path
- * (`authorizeFile`), while a search omits a denied scope and keeps the allowed
- * part of a scope that merely contains one. Both callers must decide, and both do.
+ * The deny list is deliberately *not* applied here: `decide` wraps this function
+ * and applies it before and after, because deny outranks both existence and kind.
+ * A read then refuses a denied path, a search omits a denied scope, and both keep
+ * the allowed part of a scope that merely contains one.
  */
 async function authorize(
   state: VaultState,
@@ -316,18 +355,63 @@ async function authorize(
 }
 
 /**
- * The same check for a read: not denied, and only regular files are read.
+ * The deepest existing ancestor of a request, resolved.
  *
- * Deny is decided first, so a denied directory is answered as excluded rather
- * than as the wrong kind — the kind of a denied path is not the caller's business.
+ * Path resolution requires every ancestor to exist, so nothing below the deepest
+ * existing one can even be a symlink: the resolved ancestor is the real directory a
+ * request would land in. Only used after a resolution failed, to keep a denial in
+ * force when the export has removed what was denied.
  */
-async function authorizeFile(state: VaultState, target: string): Promise<string> {
-  const authorized = await authorize(state, target);
-  if (isExcluded(state.denials, authorized.resolved)) {
-    throw new Error("The requested path is excluded from the vault.");
+async function resolveExistingAncestor(root: string, target: string): Promise<string | undefined> {
+  let current = target;
+  while (isWithin(root, current)) {
+    try {
+      return await realpath(current);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
   }
-  if (!authorized.isFile) throw new Error("The requested path is not a file.");
-  return authorized.resolved;
+  return undefined;
+}
+
+/** Whether a request failed inside a denied directory that is still there. */
+async function isBelowExcludedPath(state: VaultState, target: string): Promise<boolean> {
+  const ancestor = await resolveExistingAncestor(state.root, target);
+  return ancestor !== undefined && isExcluded(state.denials, ancestor);
+}
+
+type VaultDecision = { kind: "excluded" } | { kind: "allowed"; resolved: string; isFile: boolean };
+
+/**
+ * Decides a normalized request against allow and deny, deny first and in two
+ * steps.
+ *
+ * 1. **By name, without a filesystem.** A request that names a denied path is
+ *    excluded before anything is resolved, so an excluded directory that happens
+ *    to be empty, or an excluded file that was removed, answers exactly like a
+ *    full one. Existence is never consulted, let alone reported.
+ * 2. **By real path, after resolution.** An alias whose target is denied is
+ *    excluded too. If resolution fails, the deepest existing ancestor decides, so
+ *    a missing file below a denied directory stays excluded instead of becoming a
+ *    "does not exist" that describes the denied tree.
+ *
+ * A path that is neither excluded nor allowed still fails the way it did before:
+ * the allowlist refusal, the absence or the wrong kind comes from `authorize`.
+ */
+async function decide(state: VaultState, requested: string): Promise<VaultDecision> {
+  if (namesDeniedPath(state.deniedPaths, requested)) return { kind: "excluded" };
+  const target = resolve(state.root, requested);
+  let authorized;
+  try {
+    authorized = await authorize(state, target);
+  } catch (error) {
+    if (await isBelowExcludedPath(state, target)) return { kind: "excluded" };
+    throw error;
+  }
+  if (isExcluded(state.denials, authorized.resolved)) return { kind: "excluded" };
+  return { kind: "allowed", resolved: authorized.resolved, isFile: authorized.isFile };
 }
 
 /**
@@ -376,7 +460,12 @@ function readTool(state: VaultState): ServerTool {
     async execute(args: Record<string, unknown>, context: ServerToolContext): Promise<string> {
       context.signal.throwIfAborted();
       const requested = normalizeRelativePath(args["path"], "path");
-      const resolved = await authorizeFile(state, resolve(state.root, requested));
+      const decision = await decide(state, requested);
+      // Deny outranks both existence and kind: a denied directory is excluded, not
+      // "not a file", and a denied path that is gone is excluded, not absent.
+      if (decision.kind === "excluded") throw new Error(EXCLUDED_MESSAGE);
+      if (!decision.isFile) throw new Error("The requested path is not a file.");
+      const resolved = decision.resolved;
 
       // Reserve room for the JSON envelope so a budget cut never lands inside
       // the payload structure.
@@ -552,12 +641,14 @@ function searchTool(state: VaultState): ServerTool {
  *
  * A denied scope contributes nothing instead of failing the call, and so does a
  * scope above a denial — the walk prunes that part. This is the one place where
- * deny is a filter rather than a refusal: search reports hits, and a denied
- * region has no hits to report.
+ * deny is a filter rather than a refusal: search reports hits, and a denied region
+ * has no hits to report. It goes through the same `decide` as a read, so a denied
+ * scope answers the same whether or not the export still contains it; only a path
+ * the deny list does not claim reports its own absence.
  */
 async function searchScope(state: VaultState, raw: unknown): Promise<string[]> {
   if (raw === undefined) return state.searchRoots;
   const requested = normalizeRelativePath(raw, "path");
-  const { resolved } = await authorize(state, resolve(state.root, requested));
-  return isExcluded(state.denials, resolved) ? [] : [resolved];
+  const decision = await decide(state, requested);
+  return decision.kind === "excluded" ? [] : [decision.resolved];
 }
