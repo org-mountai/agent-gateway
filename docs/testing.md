@@ -1,7 +1,8 @@
 # Verification strategy
 
-Status: layers 1–3 implemented and green for one upstream, 2026-11-30. Layer 4
-(Open Minis) and the proxy path have not been run.
+Status: layers 1–4 green for one upstream on the direct Tailnet path,
+2026-11-30. Layer 4 covered text and one read-only device tool through the real
+Open Minis client; the proxy path (Bifrost) has not been run.
 
 ## Layers
 
@@ -91,6 +92,29 @@ model descriptor carries no prices.
 Evidence from the 2026-11-30 run, the fixed-value resume and the two defects it
 found, is summarised in
 [implementation notes](implementation-notes.md#phase-3-one-real-upstream-no-external-effects).
+
+## Layer 4: real client, direct Tailnet path
+
+Measured 2026-11-30 with the Open Minis client against the development service
+described in [the deployment runbook](deployment.md), over a private Tailnet
+address. Nothing was faked at the client end and no external effect was produced.
+
+Covered:
+
+1. `GET /healthz` green on the bound private address, and authenticated requests
+   from the real client succeeding;
+2. one plain text chat answered through the real model;
+3. one read-only device tool round trip: the client ran the query **on the
+   device**, returned the result, and the model answered from that value while
+   stating the execution happened client-side — the gateway never ran it;
+4. the client's real request shape, which is what exposed the three compatibility
+   defects now fixed (token-limit field name, `stream_options`, tool results with
+   no conversation header).
+
+Not covered by this layer: cancellation, conversation continuity after reopening
+the chat, offline behaviour, delta rendering in the client UI, and the Bifrost
+route. The recording rules in the rehearsal section below still apply: no device
+payloads, message contents, session identifiers, credentials or host addresses.
 
 ## Real-client safety rehearsal
 

@@ -2,7 +2,9 @@
 
 Status: phase 0 complete, phase 1 implemented (protocol harness), phase 2
 implemented and proven against a fake upstream model, phase 3 executed once for
-one real upstream in a local development environment, 2026-11-30
+one real upstream in a local development environment, phase 4 exit reached with
+the real Open Minis client on the direct Tailnet path; the Bifrost route and
+phase 5 are open, 2026-11-30
 
 ## Guiding constraint
 
@@ -131,8 +133,21 @@ Verify:
 5. user cancellation and offline/reconnect behavior;
 6. Bifrost custom-provider route, then repeat streaming and tool tests.
 
-**Exit:** the real tool round trip works and is visible in the Minis UI. No
-other provider or model default is changed.
+**Exit on the direct route: reached, 2026-11-30.** The real client sent a text
+chat and one read-only device tool round trip over the private Tailnet address;
+the client executed the tool locally, the model answered from the returned value
+and stated that it ran client-side. The provider entry stayed one isolated,
+non-default configuration and no other model default changed. The run also
+produced the three real compatibility fixes recorded in
+[the API contract](api-contract.md) and
+[the Open Minis notes](integrations/open-minis.md).
+
+Still open, as separate steps rather than part of this exit:
+
+- **Bifrost** in front of the gateway, then the same text, streaming and tool
+  tests again (item 6 above) — not started;
+- items 4 and 5 above: continuity after reopening the chat, cancellation and
+  reconnect behaviour through the real client UI.
 
 ## Phase 5 — companion deployment adapter
 

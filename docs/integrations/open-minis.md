@@ -39,6 +39,18 @@ can time out, be rejected or be denied. Configuration changes are logged and
 selected fields are revertable. Therefore setup is a deliberate step with the
 phone available, not an unattended server migration.
 
+Retrying a write that timed out: a credential can be set on an existing provider
+with a confirmed
+`minis-config set providers.<id>.apiKey '<json-argument>'`, passing the value as
+the JSON argument. An environment reference instead of a literal (the `$$ENV`
+form) resolves against Open Minis' own environment store, not against the shell
+that runs the SSH session, so exporting the value there does nothing. New
+environment-store values cannot be written through `minis-config` at all. The
+practical consequence for a first setup: either paste the credential as the JSON
+argument with the confirmation prompt in view, or provision the environment store
+through whatever path the app itself offers — and never echo the value back in a
+terminal, a log or a report.
+
 ## Conversation CLI
 
 `minis-sessions-cli` supports:
@@ -62,9 +74,10 @@ replacement for the real Minis agent-loop/tool test. The actual acceptance test
 uses `minis-sessions-cli` so native client tool execution and GUI behavior are
 included.
 
-## Proposed setup sequence
+## Setup sequence
 
-Not executed yet:
+Steps 1–7 were executed on 2026-11-30 for the direct private route; step 8 is
+still open.
 
 1. Implement and locally test the gateway.
 2. Create a dedicated least-privilege credential outside the repository.
@@ -75,16 +88,45 @@ Not executed yet:
 5. Fetch only the configured logical model list.
 6. Start an isolated test conversation using that model explicitly.
 7. Test text, then one reviewed harmless native tool.
-8. If desired, repeat with Bifrost as the custom OpenAI provider route.
+8. Not done: repeat with Bifrost as the custom OpenAI provider route.
 9. Keep the existing provider/default group untouched until the user accepts
    the result.
 
-## Client behavior to preserve
+## Learnings from the first real round trip
 
-Open Minis owns its normal agent loop, conversation persistence, recent-chat
-summaries and memory tool. These remain local working workflows. The gateway
-must not ask the client to disable them to create an illusion of one global
-agent session.
+Measured 2026-11-30 against the development service on the direct private route.
+Recorded as behaviour, not as payloads: no message contents, device values,
+session identifiers, credentials or addresses.
+
+**Wire protocol.** Open Minis speaks OpenAI **Chat Completions** to this provider
+path, streamed and non-streamed. Three things it sends were not obvious from the
+protocol alone, and each one cost a real defect:
+
+- the token cap arrives as `max_completion_tokens`, not `max_tokens` (both are
+  now one field on the gateway side);
+- streams are requested with `stream_options: {"include_usage": true}`, so the
+  object has to be accepted rather than rejected as an unknown field;
+- **no conversation header is sent.** A tool result therefore has to identify its
+  conversation by the call id the gateway handed out; that is what the
+  pending-call fallback in [the API contract](../api-contract.md) exists for.
+
+`stream: true` behaviour, `role` ordering and the terminating `[DONE]` were
+accepted unchanged, and no other request field needed translation.
+
+**Tools.** Minis exposes device capabilities as client tools it executes itself.
+The observed round trip used its generic `shell_execute` tool with a read-only
+device query; Minis ran it **locally on the phone** and posted back the result.
+This is a client tool by definition: the gateway forwarded the call and accepted
+the result, and its server-tool machinery was not involved. Any later server-side
+tool must stay explicitly configured and separately approved — a client tool name
+is never an instruction to execute something server-side.
+
+**Model selection from the CLI.** `minis-sessions-cli --model` takes a spec, not a
+bare model name. The form that reached this gateway was
+`entry:<providerUUID>/assistant`: the provider entry's own identifier, then the
+logical model id the gateway exposes. A bare logical model name may select a
+different provider, so the entry-qualified spec is the safe choice when a
+conversation must be pinned to this gateway.
 
 ## Conversation identity: observed, and answered
 
@@ -127,3 +169,10 @@ Two limits remain, both by design rather than oversight:
 A stable client-sent conversation id remains the better long-term contract; the
 fallback exists so a real client without one is not forced into two native
 branches, not as a replacement for the header.
+
+## Client behavior to preserve
+
+Open Minis owns its normal agent loop, conversation persistence, recent-chat
+summaries and memory tool. These remain local working workflows. The gateway
+must not ask the client to disable them to create an illusion of one global
+agent session.

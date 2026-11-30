@@ -19,10 +19,10 @@ the gateway core. A deployment supplies those through configuration and plugins.
 
 ## Status
 
-**Phases 1–3 verified, phase 3 for one real upstream only.** A
-Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models` and
-`POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs the
-deterministic fake runtime; a real model is composed only with
+**Phases 1–4 verified, phases 3–4 for one real upstream only, on the direct
+Tailnet path.** A Node.js/TypeScript core serves `GET /healthz`, `GET /v1/models`
+and `POST /v1/chat/completions` (JSON and SSE). The default `npm start` still runs
+the deterministic fake runtime; a real model is composed only with
 `AGENT_GATEWAY_RUNTIME=pi`.
 
 Verified at the HTTP seam against Pi's own faux upstream model: client tool
@@ -33,9 +33,19 @@ gateway/runtime restart, and compaction. Verified once against a real model
 round trip, no external effects): JSON and SSE answers, a `device_time` call
 suspended by one gateway process and resumed by the next one on the same
 `storeDir`, history across turns, cancellation, idempotent replay and an
-unknown-model refusal. No other provider, no proxy and no client configuration
-was involved. Conversations and idempotency records live in one process; that is
-still not a production service.
+unknown-model refusal. No other provider and no proxy was involved.
+Conversations and idempotency records live in one process; that is still not a
+production service.
+
+Phase 4 was measured with the real client on the direct Tailnet path: Open Minis
+sent a plain text chat and then one device tool round trip to this service, ran
+the read-only device query **locally on the phone**, and the model answered from
+the returned value while stating that the query executed client-side. Three real
+compatibility defects were found and fixed that way — the client's token-limit
+field name, `stream_options`, and tool results arriving without a conversation
+header (see [the API contract](docs/api-contract.md) and
+[the Open Minis notes](docs/integrations/open-minis.md)). A proxy in front of the
+gateway (Bifrost) has **not** been tested.
 
 ```sh
 npm test             # 91 contract tests, node:test
