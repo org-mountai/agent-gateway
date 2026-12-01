@@ -17,6 +17,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { getCurrentTools } from "@earendil-works/pi-ai";
 
 export type UpstreamStep = AssistantMessage | ((transcript: Message[]) => AssistantMessage);
 
@@ -157,6 +158,10 @@ export interface NativeFauxUpstream {
   modelRuntime: Awaited<ReturnType<typeof import("@earendil-works/pi-coding-agent").ModelRuntime.create>>;
   /** Every transcript the model was asked to complete, in order. */
   readonly seen: Message[][];
+  /** The tools declared to the model per request, resolved like a provider does. */
+  readonly seenTools: string[][];
+  /** The streaming options Pi passed per request (sampling, tool choice). */
+  readonly seenOptions: (SimpleStreamOptions | undefined)[];
   /** Provider requests so far. More than one means Pi looped again. */
   readonly callCount: number;
 }
@@ -180,10 +185,16 @@ export async function createNativeFauxUpstream(
   });
 
   const seen: Message[][] = [];
+  const seenTools: string[][] = [];
+  const seenOptions: (SimpleStreamOptions | undefined)[] = [];
   faux.setResponses(
-    steps.map((step) => (context: { messages: Message[] }) => {
+    steps.map((step) => (context: { messages: Message[] }, options?: SimpleStreamOptions) => {
+      seenOptions.push(options);
       const transcript = structuredClone(context.messages);
       seen.push(transcript);
+      // Tools travel in the transcript's system messages; this is how a real
+      // provider renders the declaration it must send.
+      seenTools.push(getCurrentTools(transcript).map((tool) => tool.name));
       return typeof step === "function" ? step(transcript) : structuredClone(step);
     }),
   );
@@ -200,6 +211,8 @@ export async function createNativeFauxUpstream(
     model: faux.getModel(),
     modelRuntime,
     seen,
+    seenTools,
+    seenOptions,
     get callCount() {
       return faux.state.callCount;
     },

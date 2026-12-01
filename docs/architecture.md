@@ -229,6 +229,36 @@ can be reported in diagnostics without exposing file contents in logs.
 
 ## 6. Model and network routing
 
+### Native Pi mode
+
+The native adapter (`src/runtimes/pi-native.ts`) runs Pi the way the CLI does, for
+a working directory and a Pi configuration directory the deployment names:
+
+- One `AgentSession` per turn, created from the conversation's native session
+  store. Discovery runs per turn, so `AGENTS.md`, skills and extensions reach the
+  next turn without a process restart. A turn in flight and an open client tool
+  call that is resumed keep the prompt and tool set they were opened with.
+- The gateway writes no system prompt. `appendSystemPrompt` adds one section
+  below Pi's discovered prompt; client `system`/`developer` content stays context
+  inside the client's own turn.
+- Pi's built-ins the CLI loads and the SDK does not — `codemode`, `tool_search`
+  and MCP — are part of the loader, with activation left to the deployment's
+  `defaultTools` setting. Every session binds its extensions, which is what
+  starts MCP connections; it ends with `session_shutdown` before disposal so no
+  server process survives the turn.
+- Client-owned tools are registered so the model sees their schemas and are
+  blocked by an inline `tool_call` handler with `terminate`, so the call goes to
+  the client and the loop stops. A client tool whose name is already registered
+  by the session (built-in, extension or connected MCP tool) is refused: a 400
+  before runtime work when the name was already known, and the same refusal from
+  the turn's own registry otherwise. Names are never disambiguated.
+- Sampling limits (`max_tokens`, `temperature`, `tool_choice`) are applied by
+  fronting the `ModelRuntime` of that turn with a proxy, which keeps Pi's own
+  stream-function marking intact.
+- A failed or aborted turn is omitted from the projected context with Pi's
+  `appendContextEdit`, so the session file keeps the history and a retry is not
+  duplicated.
+
 A logical model such as `assistant` resolves to a server-controlled runtime and
 model policy. Clients cannot supply arbitrary provider names, upstream headers
 or system-prompt overrides through standard request fields.

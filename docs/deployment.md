@@ -45,7 +45,7 @@ message or log line ever contains a value or a path.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `AGENT_GATEWAY_RUNTIME` | no | `fake` (default) or `pi`. Only `pi` reaches a real model. |
+| `AGENT_GATEWAY_RUNTIME` | no | `fake` (default), `pi` (explicit adapter over one OpenAI-chat endpoint) or `pi-native` (a native Pi session in a directory). Only the two real modes reach a model. |
 | `AGENT_GATEWAY_TOKEN` | yes | Dedicated client credential. Must differ from `PI_API_KEY` or startup fails. |
 | `AGENT_GATEWAY_MODELS` | no | Comma-separated logical model ids, default `assistant`. |
 | `AGENT_GATEWAY_PRINCIPAL_ID` | no | Internal principal id, default `local`. |
@@ -57,9 +57,57 @@ message or log line ever contains a value or a path.
 | `AGENT_GATEWAY_VAULT_ROOT`, `AGENT_GATEWAY_VAULT_ALLOW` | together or not at all | Optional read-only knowledge root and its relative allowlist. |
 | `AGENT_GATEWAY_VAULT_DENY` | no, needs the root | Optional comma-separated exclusion inside the allowlist; deny wins over allow. |
 | `AGENT_GATEWAY_SERVER_TOOL_BUDGET_BYTES` | no | Per-turn byte budget for server tool results; default 65536 when the vault is configured. |
+| `PI_NATIVE_CWD` | with `pi-native` | Working directory of the native session: project discovery, `AGENTS.md`, skills, tools. |
+| `PI_NATIVE_AGENT_DIR` | with `pi-native` | Pi configuration directory: `settings.json`, `models.json`, `auth.json`, `mcp.json`. |
+| `PI_STORE_DIR` | with `pi-native` | Gateway-owned session store; must not overlap `PI_NATIVE_CWD`. |
+| `PI_NATIVE_APPENDIX_FILE` | no | Optional server-side node context, appended as one section below Pi's discovered prompt. |
+| `PI_CODING_AGENT_DIR` | needs to agree | Pi's own agent-directory variable; composition sets it from `PI_NATIVE_AGENT_DIR` and refuses a conflicting value. |
 
 Model ids and the principal id must match `[A-Za-z0-9._-]+`; they become part of
 conversation keys.
+
+## Native mode (`AGENT_GATEWAY_RUNTIME=pi-native`)
+
+The native mode runs the same agent a person gets in that directory: Pi's own
+resource discovery, settings, built-in tools, `codemode`, `tool_search` and MCP,
+with the deployment's `AGENTS.md` and skills. The gateway writes no system
+prompt; `PI_NATIVE_APPENDIX_FILE` only appends a section below Pi's prompt.
+
+- Model, provider, thinking level and credentials are Pi's own configuration in
+  `PI_NATIVE_AGENT_DIR`. There is no gateway variable for them, so there is
+  nothing to log and no second credential path. All logical model ids
+  (`AGENT_GATEWAY_MODELS`) name that one agent.
+- Sessions live in `PI_STORE_DIR`, never in `PI_NATIVE_CWD`; startup refuses a
+  store that overlaps the working directory.
+- `AGENTS.md`, skills and extensions are discovered again for **every turn**, so a
+  change is visible without restarting the process. Turns already in flight, and
+  an open client tool call that is resumed, keep the prompt they were opened with.
+- MCP servers come from `mcp.json` in `PI_NATIVE_AGENT_DIR`, exactly like the CLI.
+  Pi's MCP extension resolves that file through `PI_CODING_AGENT_DIR`, which
+  composition sets from `PI_NATIVE_AGENT_DIR`; a conflicting value is a startup
+  error rather than two different configurations.
+- The read-only knowledge root and deployment server tools belong to the explicit
+  `pi` mode; `pi-native` refuses them at startup because the session brings its
+  own tools.
+- Every session binds its extensions (`session_start`), which is what starts MCP
+  connections, and ends with `session_shutdown` before disposal so no server
+  process is left behind — also when the session failed to start after a server
+  had already connected.
+- A turn waits a bounded time for configured MCP servers to register their tools
+  (10 s by default, the same value Pi's own first-prompt wait uses). A server that
+  never becomes ready fails the turn with `mcp_not_ready` instead of running the
+  agent without its tools; nothing waits unbounded. A deployment whose servers are
+  deliberately unreachable (`exposure: "hidden"`, which registers no tools) sets
+  `mcpToolsRequired: false` on the runtime when embedding it in code.
+
+```sh
+AGENT_GATEWAY_RUNTIME=pi-native
+AGENT_GATEWAY_TOKEN=<dedicated-gateway-credential>
+PI_NATIVE_CWD=<absolute-workspace-path>
+PI_NATIVE_AGENT_DIR=<absolute-pi-agent-dir>
+PI_STORE_DIR=<absolute-store-dir>
+# PI_NATIVE_APPENDIX_FILE=<absolute-path-to-node-context>
+```
 
 ## Single instance only
 

@@ -157,8 +157,15 @@ async function handleCompletion(
   }
 
   // Before idempotency and before any runtime work: an ambiguous owner is a
-  // request error, not a server failure discovered halfway through a turn.
-  assertNoServerToolCollision(chat.clientTools, runtime.config.serverToolNames);
+  // request error, not a server failure discovered halfway through a turn. A
+  // runtime that discovers its tools contributes its reserved names here, so the
+  // same 400 covers both the static configuration and the session's own registry.
+  const discovered = runtime.config.runtime.reservedToolNames;
+  const reservedToolNames = [
+    ...(runtime.config.serverToolNames ?? []),
+    ...(discovered === undefined ? [] : await discovered.call(runtime.config.runtime)),
+  ];
+  assertNoServerToolCollision(chat.clientTools, reservedToolNames);
 
   const requestId = boundedHeader(request, "x-agent-request-id") ?? newRequestId();
   const requestedConversationId = boundedHeader(request, "x-agent-conversation-id");

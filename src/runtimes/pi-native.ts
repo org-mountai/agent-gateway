@@ -1,14 +1,16 @@
 /**
- * Native Pi runtime adapter (Schritt A spike).
+ * Native Pi runtime adapter.
  *
  * One `AgentSession` per turn, created from the conversation's native Pi
- * session. Unlike the explicit adapter (`pi.ts`), this one does not build an
- * `Agent` with a gateway-owned system prompt: it uses Pi's own resource
- * discovery, tools, settings and prompt assembly for an explicit `cwd` and
- * `agentDir`. The gateway therefore sees the same agent a person gets in that
- * directory, including AGENTS.md, skills, prompt templates and extensions.
+ * session, with one freshly discovered resource generation per turn. Unlike the
+ * explicit adapter (`pi.ts`), this one does not build an `Agent` with a
+ * gateway-owned system prompt: it uses Pi's own discovery, tools, settings and
+ * prompt assembly for an explicit `cwd` and `agentDir`, plus the built-in
+ * extensions the CLI loads and the SDK does not. The gateway therefore sees the
+ * same agent a person gets in that directory, including AGENTS.md, skills,
+ * prompt templates, extensions and MCP servers.
  *
- * Three measured facts shape this file:
+ * Measured facts shape this file:
  *
  * - `createAgentSession` has no `beforeToolCall` option. `AgentSession` installs
  *   that hook itself and drives it from extension `tool_call` handlers, so the
@@ -24,18 +26,30 @@
  *   session's prompt preparation — including the system-prompt entry. A native
  *   session is therefore only ever continued after a real prompt turn created
  *   that entry; a conversation that has no session yet and whose request ends in
- *   tool results is refused instead of running without a policy.
+ *   tool results is refused instead of running without a policy. The same
+ *   property keeps an open client call in the prompt it was asked with.
+ * - Sessions from one loader share its extension runtime, and disposal invalidates
+ *   it. Hence one loader generation per session, which is also what makes changed
+ *   files visible on the next turn. `dispose()` alone emits no `session_shutdown`,
+ *   so teardown aborts, emits it and then disposes — otherwise MCP servers and
+ *   their pipes outlive the turn.
  */
 import { existsSync, mkdirSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
-import type { StreamFn } from "@earendil-works/pi-agent-core";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { AssistantMessage, Model, SimpleStreamOptions, ToolCall, ToolChoice } from "@earendil-works/pi-ai";
 import {
+  type AgentSession,
+  CONFIG_DIR_NAME,
   DefaultResourceLoader,
-  type ModelRuntime,
+  type ExtensionFactory,
+  type McpExtensionOptions,
+  ModelRuntime,
   SessionManager,
   SettingsManager,
   createAgentSession,
+  createCodemodeExtension,
+  createMcpExtension,
+  createToolSearchExtension,
   defineTool,
 } from "@earendil-works/pi-coding-agent";
 import type { AgentRuntime } from "../runtime.ts";
@@ -68,6 +82,28 @@ import {
 /** What the model is told when a client-owned tool is blocked on the server. */
 const CLIENT_TOOL_REASON = "client-owned tool forwarded to the caller";
 const DEFAULT_MAX_STEPS = 8;
+/** Default bound for MCP servers to register their tools; Pi's own prompt wait uses the same value. */
+const MCP_READY_TIMEOUT_MS = 10_000;
+/** Poll interval of that wait; two stable samples count as settled. */
+const MCP_READY_POLL_MS = 25;
+/** Tighter bound for the advisory snapshot on the request path; the turn waits the full value. */
+const PROBE_MCP_TIMEOUT_MS = 1_500;
+
+/**
+ * The slice of `AgentSession` this module needs for binding and introspection.
+ *
+ * `createAgentSession` returns the real class, but the probe and a turn session
+ * are only ever used through these members, which keeps the helper signatures
+ * honest about that.
+ */
+interface AgentSessionLike {
+  readonly agent: AgentSession["agent"];
+  readonly extensionRunner: AgentSession["extensionRunner"];
+  getAllTools(): ReturnType<AgentSession["getAllTools"]>;
+  bindExtensions(bindings: Parameters<AgentSession["bindExtensions"]>[0]): Promise<void>;
+  abort(): Promise<void>;
+  dispose(): void;
+}
 
 /** The loader options a deployment may vary without replacing Pi's discovery. */
 type ResourceLoaderOptions = NonNullable<ConstructorParameters<typeof DefaultResourceLoader>[0]>;
@@ -96,9 +132,23 @@ export interface PiNativeRuntimeOptions {
    * conversation database.
    */
   storeDir: string;
-  /** Logical model resolved by the deployment. Pi never picks one here. */
-  model: Model<any>;
-  /** Canonical Pi model/auth runtime; absent means Pi builds one from `agentDir`. */
+  /**
+   * Logical model resolved by the deployment.
+   *
+   * Absent means Pi's own selection: the `defaultProvider`/`defaultModel` in the
+   * settings and the credentials of the agent directory decide, exactly like the
+   * CLI does. The resolved model is then used for every turn of this runtime.
+   */
+  model?: Model<any>;
+  /**
+   * Canonical Pi model/auth runtime; absent means one is built from `agentDir`
+   * exactly as Pi would build it (`auth.json`, `models.json`).
+   *
+   * The adapter always holds one because per-turn sampling is injected through
+   * it: that keeps Pi's own `markRuntimeStreamFunction` marking on the agent's
+   * stream function intact, which a wrapper around `agent.streamFunction` would
+   * silently discard.
+   */
   modelRuntime?: ModelRuntime;
   /**
    * Server-side context appended below Pi's own prompt.
@@ -115,10 +165,45 @@ export interface PiNativeRuntimeOptions {
    */
   loaderOptions?: PiNativeLoaderOptions;
   /**
+   * Extension factories of the deployment, loaded after Pi's built-ins and after
+   * this adapter's client-tool guard.
+   *
+   * They can add handlers and tools, but they cannot displace the guard: it is
+   * registered first, so a `tool_call` that belongs to the client is blocked
+   * before any deployment handler sees it.
+   */
+  extensionFactories?: ExtensionFactory[];
+  /**
+   * Options for Pi's built-in MCP extension, e.g. an injected transport in a test.
+   * The servers themselves come from `mcp.json` in the agent directory and, in a
+   * trusted project, from `.pi/mcp.json` — exactly like the CLI.
+   */
+  mcpOptions?: McpExtensionOptions;
+  /**
    * Provider requests allowed per turn, including Pi's own repair rounds.
    * Default: 8.
    */
   maxSteps?: number;
+  /**
+   * How long a turn waits for configured MCP servers to register their tools
+   * before it fails. Default: 10000 ms, and Pi's own first-prompt wait is set to
+   * the same value so the two bounds cannot stack. `0` disables the wait.
+   */
+  mcpReadyTimeoutMs?: number;
+  /**
+   * Whether a configured MCP server must contribute at least one tool before a
+   * turn runs. Default: `true`, because a gateway that promises the deployment's
+   * agent should not quietly run without its tools. Set `false` when every server
+   * is deliberately unreachable (`exposure: "hidden"`), which registers none.
+   */
+  mcpToolsRequired?: boolean;
+  /**
+   * Where server-side extension problems go: a start failure or a teardown error.
+   *
+   * A deployed gateway should log these. They never reach a client, and a turn
+   * that could not start its extensions fails instead of running without them.
+   */
+  onDiagnostic?: (event: { kind: "extension_start" | "teardown"; detail: string }) => void;
 }
 
 function nonEmpty(value: string, name: string): string {
@@ -164,6 +249,11 @@ function toClientTool(tool: ClientToolDefinition) {
   });
 }
 
+interface ProbeResult {
+  model: Model<any>;
+  toolNames: ReadonlySet<string>;
+}
+
 export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRuntime {
   const cwd = nonEmpty(options.cwd, "cwd");
   const agentDir = nonEmpty(options.agentDir, "agentDir");
@@ -174,6 +264,12 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
 
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) throw new Error("maxSteps must be a positive integer");
+
+  const mcpReadyTimeoutMs = options.mcpReadyTimeoutMs ?? MCP_READY_TIMEOUT_MS;
+  if (!Number.isInteger(mcpReadyTimeoutMs) || mcpReadyTimeoutMs < 0) {
+    throw new Error("mcpReadyTimeoutMs must be a non-negative integer");
+  }
+  const mcpToolsRequired = options.mcpToolsRequired ?? true;
 
   const appendix = options.appendSystemPrompt ?? [];
   for (const entry of appendix) {
@@ -193,75 +289,310 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
   const clientToolsBySession = new Map<string, ReadonlySet<string>>();
   const conversations = new Map<string, RuntimeConversation>();
 
-  let loaderPromise: Promise<DefaultResourceLoader> | undefined;
-  let nativeToolNamesPromise: Promise<Set<string>> | undefined;
+  /** The model Pi resolved, kept for the runtime's lifetime. */
+  let modelPromise: Promise<Model<any>> | undefined;
+  let modelRuntimePromise: Promise<ModelRuntime> | undefined;
+  /** The last registry snapshot the request path refused collisions against. */
+  let reservedNames: ReadonlySet<string> | undefined;
+  /** Coalesces concurrent cold callers onto one probe session. */
+  let inflightProbe: Promise<ProbeResult> | undefined;
+  /** Serializes `DefaultResourceLoader.reload()` calls: they share one settings manager. */
+  let reloadChain: Promise<unknown> = Promise.resolve();
 
   /**
-   * Resources are discovered once per runtime, like the CLI does per process.
+   * A fresh loader generation for exactly one session.
    *
-   * A workspace file, skill or extension that changes underneath a running
-   * runtime is therefore not picked up until it is recreated: these sessions
-   * serve the configuration the deployment started with. Schritt B decides the
-   * reload policy; hiding it behind a per-turn reload here would mean paying
-   * discovery on every request without measuring it.
+   * Measured against Pi 1.7.0: sessions created from one loader share its
+   * extension runtime, and `AgentSession.dispose()` invalidates that runtime. A
+   * second session from the same generation then fails in `session_start` — the
+   * MCP extension keeps per-extension state whose context is the disposed one.
+   * One generation per session therefore, which is also what makes a changed
+   * `AGENTS.md`, skill or extension file visible on the next turn without a
+   * process restart.
+   *
+   * The Pi built-ins the CLI loads and an SDK session does not are added here:
+   * `codemode` and `tool_search` stay registered inactive, exactly like in the
+   * CLI, so activation remains the deployment's `defaultTools` decision. MCP
+   * reads `mcp.json` and connects on `session_start`.
    */
-  function loader(): Promise<DefaultResourceLoader> {
-    loaderPromise ??= (async () => {
-      const created = new DefaultResourceLoader({
-        ...options.loaderOptions,
-        cwd,
-        agentDir,
-        extensionFactories: [
-          (pi) => {
-            pi.on("tool_call", (event, ctx) => {
-              const owned = clientToolsBySession.get(ctx.sessionManager.getSessionId());
-              if (!owned?.has(event.toolName)) return undefined;
-              return { block: true, reason: CLIENT_TOOL_REASON, terminate: true };
-            });
-          },
-        ],
-        ...(appendix.length === 0
-          ? {}
-          : { appendSystemPromptOverride: (base: string[]) => [...base, ...appendix] }),
-      });
-      await created.reload();
+  function createLoader(): Promise<DefaultResourceLoader> {
+    const created = new DefaultResourceLoader({
+      ...options.loaderOptions,
+      cwd,
+      agentDir,
+      extensionFactories: [
+        // First: nothing a deployment adds can run a client-owned tool.
+        (pi) => {
+          pi.on("tool_call", (event, ctx) => {
+            const owned = clientToolsBySession.get(ctx.sessionManager.getSessionId());
+            if (!owned?.has(event.toolName)) return undefined;
+            return { block: true, reason: CLIENT_TOOL_REASON, terminate: true };
+          });
+        },
+        createCodemodeExtension(),
+        createToolSearchExtension(),
+        createMcpExtension({
+          startupWaitMs: mcpReadyTimeoutMs,
+          ...options.mcpOptions,
+        }),
+        ...(options.extensionFactories ?? []),
+      ],
+      ...(appendix.length === 0
+        ? {}
+        : { appendSystemPromptOverride: (base: string[]) => [...base, ...appendix] }),
+    });
+
+    const reloaded = reloadChain.then(
+      () => created.reload(),
+      () => created.reload(),
+    );
+    reloadChain = reloaded.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    return reloaded.then(() => {
+      const failures = created.getExtensions().errors;
+      if (failures.length > 0) {
+        // A half-loaded extension set is not a working agent, and the first one
+        // names what is wrong. It stays server-side: the gateway never forwards
+        // an adapter error message to a client.
+        const first = failures[0];
+        throw new Error(
+          `Pi loaded ${failures.length} extension(s) with errors: ${first?.path ?? "unknown"}: ${first?.error ?? ""}`,
+        );
+      }
       return created;
-    })();
-    return loaderPromise;
+    });
   }
 
   /**
-   * The tool names the deployment's own Pi configuration registers.
+   * Binds the session's extensions, which is what emits `session_start`.
    *
-   * `session.getAllTools()` reports the registered definitions, not the active
-   * ones: an inactive `grep` is still a name the deployment owns, and a client
-   * tool that took it would shadow it the moment a later turn activates it.
-   * The check is therefore deliberately conservative — every registered name is
-   * reserved — rather than tracking which tools happen to be active this turn.
-   *
-   * Measured against Pi 1.7.0: a custom tool that reuses a built-in name silently
-   * replaces the built-in one. The names are read once from a session without
-   * client tools, so a colliding client tool is refused instead of deciding which
-   * owner was meant.
+   * That event is where Pi's MCP extension starts connecting its servers, so a
+   * session that is never bound has no MCP tools at all. An extension that fails
+   * during the start event is reported here instead of leaving a silently
+   * reduced agent: the deployment gets an error, not an empty success.
    */
-  function nativeToolNames(resourceLoader: DefaultResourceLoader): Promise<Set<string>> {
-    nativeToolNamesPromise ??= (async () => {
+  async function bind(session: AgentSessionLike): Promise<void> {
+    const failures: Array<{ extensionPath?: string; event?: string; error: string }> = [];
+    await session.bindExtensions({
+      onError: (error) => {
+        failures.push(error);
+      },
+    });
+    if (failures.length > 0) {
+      const first = failures[0];
+      const detail =
+        `${failures.length} error(s) at session start: ` +
+        `${first?.extensionPath ?? "unknown"}/${first?.event ?? "?"}: ${first?.error ?? ""}`;
+      // Server-side detail on purpose: this never leaves the process as a client
+      // message, and a deployment needs to know which extension failed.
+      options.onDiagnostic?.({ kind: "extension_start", detail });
+      throw new Error(`Pi extensions reported ${detail}`);
+    }
+  }
+
+  /**
+   * Ends a session the way Pi's own session runtime does.
+   *
+   * Measured against Pi 1.7.0: `AgentSession.dispose()` alone emits no
+   * `session_shutdown`, and the MCP extension hangs its connections off exactly
+   * that event. Disposing without it leaves stdio servers and their pipes alive,
+   * so a per-turn session would leak one server per turn. The order (abort, emit,
+   * dispose) is the one `AgentSessionRuntime.teardownCurrent` uses.
+   */
+  async function teardown(session: AgentSessionLike): Promise<string[]> {
+    const failures: string[] = [];
+    try {
+      await session.abort();
+    } catch (error) {
+      failures.push(`abort: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    } catch (error) {
+      failures.push(`session_shutdown: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      session.dispose();
+    } catch (error) {
+      failures.push(`dispose: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    for (const failure of failures) {
+      // Server-side only: a deployment can log this, a client never sees it.
+      options.onDiagnostic?.({ kind: "teardown", detail: failure });
+    }
+    return failures;
+  }
+
+  /**
+   * Adds teardown failures to a start failure.
+   *
+   * The message stays server-side: the gateway answers a client with its generic
+   * internal error and never forwards an adapter message. Without this, a turn
+   * that failed to start *and* could not clean up would look like a start failure
+   * only.
+   */
+  function withTeardownDetail(error: unknown, failures: string[]): Error {
+    const base = error instanceof Error ? error.message : String(error);
+    const detail = failures.length === 0 ? "" : `; teardown also failed: ${failures.join("; ")}`;
+    for (const failure of failures) {
+      options.onDiagnostic?.({ kind: "teardown", detail: failure });
+    }
+    return new Error(`${base}${detail}`);
+  }
+
+  /**
+   * Waits for configured MCP servers to finish registering their tools.
+   *
+   * Pi exposes no public readiness signal: the MCP extension starts connections
+   * in the background on `session_start`, waits for `direct` servers only inside
+   * its own `before_agent_start`, and reports connection problems through its UI
+   * context. This helper is therefore bounded by the same value the adapter hands
+   * that extension as `startupWaitMs`, and it treats the tool registry as settled
+   * once it stopped changing for two polls.
+   *
+   * The probe uses it best-effort, so a slow server cannot fail a request before
+   * any work happens; a turn uses it strictly, so a configured server that never
+   * becomes ready fails the turn (`mcp_not_ready`) instead of quietly shrinking
+   * the agent. Nothing waits without a bound.
+   */
+  async function awaitMcpTools(session: AgentSessionLike, budgetMs: number, strict: boolean): Promise<boolean> {
+    if (!mcpPossible() || budgetMs === 0) return true;
+    const deadline = Date.now() + budgetMs;
+    let previous = -1;
+    let stable = 0;
+    while (Date.now() < deadline) {
+      const tools = session.getAllTools();
+      const count = tools.length;
+      const mcpTools = tools.filter((tool) => tool.sourceInfo?.source !== "sdk" && tool.name.startsWith("mcp__")).length;
+      stable = count === previous ? stable + 1 : 0;
+      // Settled: the registry stopped changing. A strict turn additionally
+      // requires that the configured servers actually contributed a tool, so a
+      // server that never answers cannot pass as "nothing to wait for".
+      if (stable >= 2 && (mcpTools > 0 || !strict || !mcpToolsRequired)) return true;
+      previous = count;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, MCP_READY_POLL_MS);
+      });
+    }
+    return false;
+  }
+
+  /** Whether any documented MCP configuration exists; avoids paying the wait for nothing. */
+  function mcpPossible(): boolean {
+    if (options.mcpOptions?.loadConfig !== undefined) return true;
+    return existsSync(join(agentDir, "mcp.json")) || existsSync(join(cwd, CONFIG_DIR_NAME, "mcp.json"));
+  }
+
+  /**
+   * The deployment's own tool registry and effective model, resolved once.
+   *
+   * Both come from a session without client tools, so neither depends on the
+   * request that happens to arrive first. The tool names are the *registered*
+   * definitions, not the active ones: an inactive `grep` is still a name the
+   * deployment owns, and a client tool that took it would shadow it the moment a
+   * later turn activates it. Reserving every registered name is therefore
+   * deliberately conservative.
+   *
+   * Measured against Pi 1.7.0: a custom tool that reuses a registered name
+   * silently replaces it. Reading the names here is what lets a colliding client
+   * tool be refused instead of deciding which owner was meant.
+   */
+  function probe(): Promise<ProbeResult> {
+    inflightProbe ??= runProbe().finally(() => {
+      inflightProbe = undefined;
+    });
+    return inflightProbe;
+  }
+
+  function runProbe(): Promise<ProbeResult> {
+    return (async () => {
+      const resourceLoader = await createLoader();
       const { session } = await createAgentSession({
         cwd,
         agentDir,
         sessionManager: SessionManager.inMemory(cwd),
         settingsManager,
         resourceLoader,
-        model: options.model,
+        ...(options.model === undefined ? {} : { model: options.model }),
         ...(options.modelRuntime === undefined ? {} : { modelRuntime: options.modelRuntime }),
       });
       try {
-        return new Set(session.getAllTools().map((tool) => tool.name));
+        // MCP registers its tools after `session_start`, so the probe binds like a
+        // real turn; without this the reserved names would silently omit them.
+        await bind(session);
+        // Best effort and deliberately shorter than a turn's bound: this snapshot
+        // only feeds the advisory pre-runtime check, and a slow server must not
+        // stall every request. The turn is authoritative below.
+        await awaitMcpTools(session, Math.min(mcpReadyTimeoutMs, PROBE_MCP_TIMEOUT_MS), false);
+        // With no explicit model, Pi resolved one from the settings and the
+        // agent directory's credentials. That choice is used for every turn.
+        const model = options.model ?? session.model;
+        if (model === undefined) {
+          throw new Error(
+            "The Pi native session resolved no model. Configure a provider and model in the agent directory's settings.",
+          );
+        }
+        return {
+          model,
+          toolNames: new Set(
+            session
+              .getAllTools()
+              .filter((tool) => tool.sourceInfo?.source !== "sdk")
+              .map((tool) => tool.name),
+          ),
+        };
       } finally {
-        session.dispose();
+        await teardown(session);
       }
     })();
-    return nativeToolNamesPromise;
+  }
+
+  function modelRuntime(): Promise<ModelRuntime> {
+    if (options.modelRuntime !== undefined) return Promise.resolve(options.modelRuntime);
+    modelRuntimePromise ??= ModelRuntime.create({
+      authPath: join(agentDir, "auth.json"),
+      modelsPath: join(agentDir, "models.json"),
+      allowModelNetwork: false,
+    });
+    return modelRuntimePromise;
+  }
+
+  /**
+   * The runtime for one turn, with the client's sampling limits applied.
+   *
+   * A proxy rather than a wrapped stream function: `createAgentSession` marks the
+   * function it installs with the runtime it was given, and AgentSession checks
+   * that marking before it prepares auth for summaries. Wrapping the function
+   * afterwards broke that link; fronting the runtime keeps it.
+   */
+  function withSampling(runtime: ModelRuntime, sampling: Partial<SimpleStreamOptions>): ModelRuntime {
+    if (Object.keys(sampling).length === 0) return runtime;
+    return new Proxy(runtime, {
+      get(target, property) {
+        if (property === "streamSimple") {
+          return (model: Model<any>, context: Parameters<ModelRuntime["streamSimple"]>[1], options?: SimpleStreamOptions) =>
+            target.streamSimple(model, context, { ...options, ...sampling });
+        }
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+  }
+
+  /** The model every turn uses: an explicit one, or what Pi resolved once. */
+  function model(): Promise<Model<any>> {
+    if (options.model !== undefined) return Promise.resolve(options.model);
+    modelPromise ??= probe().then((result) => result.model);
+    return modelPromise;
+  }
+
+  /** The registered names the request path reserves, refreshed by every turn. */
+  async function reserved(): Promise<ReadonlySet<string>> {
+    if (reservedNames === undefined) reservedNames = (await probe()).toolNames;
+    return reservedNames;
   }
 
   function openSession(state: ConversationState): SessionManager {
@@ -323,13 +654,14 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
       }
     }
 
-    const resourceLoader = await loader();
+    const resourceLoader = await createLoader();
     const clientToolNames = new Set(input.clientTools.map((tool) => tool.name));
+    const resolvedModel = await model();
 
     if (clientToolNames.size > 0) {
-      const reserved = await nativeToolNames(resourceLoader);
+      const registered = await reserved();
       for (const name of clientToolNames) {
-        if (!reserved.has(name)) continue;
+        if (!registered.has(name)) continue;
         yield {
           type: "failed",
           error: {
@@ -406,7 +738,7 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
         return;
       }
       if (!restored) {
-        for (const message of toImportedMessages(input.messages.slice(0, lastHistory + 1), options.model, now)) {
+        for (const message of toImportedMessages(input.messages.slice(0, lastHistory + 1), resolvedModel, now)) {
           manager.appendMessage(message);
         }
         state.manager = manager;
@@ -431,15 +763,16 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
       ...(toolChoice === undefined ? {} : { toolChoice }),
     };
 
+    const baseRuntime = await modelRuntime();
     const created = await createAgentSession({
       cwd,
       agentDir,
-      model: options.model,
+      model: resolvedModel,
       sessionManager: manager,
       settingsManager,
       resourceLoader,
       customTools: input.clientTools.map(toClientTool),
-      ...(options.modelRuntime === undefined ? {} : { modelRuntime: options.modelRuntime }),
+      modelRuntime: withSampling(baseRuntime, sampling),
     }).catch((error: unknown) => {
       queue.fail(error);
       queue.close();
@@ -455,21 +788,67 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
     // failed turn must leave neither of them nor anything newer in the context.
     const leafBeforeRun = manager.getBranch().at(-1)?.id;
 
+    try {
+      await bind(session);
+    } catch (error) {
+      // A session whose extensions did not start must not run as a smaller agent,
+      // and a partially started one is torn down like any other: an MCP server
+      // that already connected would otherwise outlive the turn.
+      discardTurn(manager, state, leafBeforeRun);
+      const failures = await teardown(session);
+      queue.fail(withTeardownDetail(error, failures));
+      queue.close();
+      yield* queue.drain();
+      return;
+    }
+
+    if (!(await awaitMcpTools(session, mcpReadyTimeoutMs, true))) {
+      discardTurn(manager, state, leafBeforeRun);
+      await teardown(session);
+      queue.push({
+        type: "failed",
+        error: {
+          code: "mcp_not_ready",
+          message: `The configured MCP servers did not register their tools within ${mcpReadyTimeoutMs} ms.`,
+        },
+      });
+      queue.close();
+      yield* queue.drain();
+      return;
+    }
+
+    // Second line, against the session the turn actually uses: a tool that is in
+    // this registry but not in the probe's snapshot (an MCP server that connected
+    // since) is still an ambiguous owner. Client tools are the ones this adapter
+    // registered itself and are excluded by their source.
+    const liveTools = new Set(
+      session
+        .getAllTools()
+        .filter((tool) => tool.sourceInfo?.source !== "sdk")
+        .map((tool) => tool.name),
+    );
+    // This turn saw the current registry, so the next request's pre-runtime check
+    // uses exactly that: freshly discovered tools, extension changes included.
+    reservedNames = liveTools;
+
+    const conflict = [...clientToolNames].find((name) => liveTools.has(name));
+    if (conflict !== undefined) {
+      discardTurn(manager, state, leafBeforeRun);
+      await teardown(session);
+      queue.push({
+        type: "failed",
+        error: {
+          code: "tool_name_conflict",
+          message: `Tool name "${conflict}" is registered by the server's Pi session.`,
+        },
+      });
+      queue.close();
+      yield* queue.drain();
+      return;
+    }
+
     const sessionId = manager.getSessionId();
     clientToolsBySession.set(sessionId, clientToolNames);
-
-    // Pi's Agent does not forward sampling options itself, so this adapter wraps
-    // the session's stream function. Only validated client values are added.
-    //
-    // Open point: the wrapper is no longer the function AgentSession marked with
-    // `markRuntimeStreamFunction(..., modelRuntime)`, so the session resolves auth
-    // for summaries on its own instead of trusting the runtime. Schritt B must
-    // re-mark the wrapper and cover auth, summaries and compaction with tests.
-    if (Object.keys(sampling).length > 0) {
-      const streamFn: StreamFn = session.agent.streamFunction;
-      session.agent.streamFunction = (model, context, piOptions) =>
-        streamFn(model, context, { ...piOptions, ...sampling });
-    }
 
     type PrepareRequestHook = NonNullable<typeof session.agent.prepareRequest>;
     /** A failed turn leaves nothing behind: the client may retry the same input. */
@@ -607,7 +986,7 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
         discardTurn(manager, state, leafBeforeRun);
       }
       unsubscribe();
-      session.dispose();
+      await teardown(session);
     }
   }
 
@@ -676,6 +1055,9 @@ export function createPiNativeRuntime(options: PiNativeRuntimeOptions): AgentRun
   }
 
   return {
+    async reservedToolNames() {
+      return [...(await reserved())];
+    },
     async pendingConversations(scope, toolCallIds) {
       return findPendingConversations(storeDir, scope, toolCallIds);
     },

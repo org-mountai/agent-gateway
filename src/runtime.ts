@@ -186,6 +186,18 @@ export interface AgentRuntime {
   startConversation(input: ConversationStart): Promise<RuntimeConversation>;
   resumeConversation(reference: ConversationReference): Promise<RuntimeConversation>;
   /**
+   * Optional: server-side tool names this runtime reserves beyond the
+   * deployment's static configuration.
+   *
+   * A runtime that discovers its tools (a native agent session, say) cannot name
+   * them in `GatewayConfig.serverToolNames` at startup. The request path asks
+   * once before the conversation opens, so a client tool with an ambiguous owner
+   * is still a request error — never a failure discovered halfway through a
+   * turn. Implementations must answer from state they already resolved, and are
+   * expected to cache: this is called on the request path.
+   */
+  reservedToolNames?(): Promise<readonly string[]>;
+  /**
    * Optional: conversations of this scope that are still waiting for exactly
    * these client tool calls, found in whatever the runtime persisted.
    *

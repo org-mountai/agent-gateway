@@ -6,10 +6,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_SERVER_TOOL_BUDGET_BYTES,
+  MAX_APPENDIX_BYTES,
+  PI_AGENT_DIR_ENV,
+  PI_NATIVE_ENV,
   RUNTIME_ENV,
   RUNTIMES,
   VAULT_ENV,
@@ -438,4 +441,140 @@ test("embedding tools need a runtime that can execute them", () => {
     (error: unknown) =>
       error instanceof Error && error.message.includes(RUNTIME_ENV) && error.message.includes("server tool"),
   );
+});
+
+function nativeEnv(overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  const root = tempStore();
+  const cwd = join(root, "workspace");
+  const agentDir = join(root, "agent");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(agentDir, { recursive: true });
+  return {
+    [RUNTIME_ENV]: "pi-native",
+    AGENT_GATEWAY_TOKEN: TOKEN,
+    [PI_NATIVE_ENV.cwd]: cwd,
+    [PI_NATIVE_ENV.agentDir]: agentDir,
+    [PI_NATIVE_ENV.storeDir]: join(root, "store"),
+    ...overrides,
+  };
+}
+
+test("native mode is explicit and names only the three paths it needs", () => {
+  const env = nativeEnv();
+  const composed = composeGateway(env);
+
+  assert.equal(composed.runtime, "pi-native");
+  assert.ok(composed.config.runtime.reservedToolNames !== undefined, "the runtime contributes its own tool names");
+  // Nothing static can be known before the session is probed.
+  assert.equal(composed.config.serverToolNames, undefined);
+
+  for (const name of [PI_NATIVE_ENV.cwd, PI_NATIVE_ENV.agentDir, PI_NATIVE_ENV.storeDir]) {
+    const missing = nativeEnv();
+    delete missing[name];
+    assert.throws(
+      () => composeGateway(missing),
+      (error: unknown) => error instanceof Error && error.message.includes(name),
+      `${name} must be required`,
+    );
+  }
+});
+
+test("native composition makes no network request and never echoes a value", () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (() => {
+    calls += 1;
+    throw new Error("composition must not fetch");
+  }) as typeof fetch;
+
+  try {
+    assert.doesNotThrow(() => composeGateway(nativeEnv()));
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(calls, 0);
+
+  const env = nativeEnv({ [PI_NATIVE_ENV.cwd]: "secret-looking-cwd-value" });
+  const composed = composeGateway(env);
+  // The value reaches no startup line or error text.
+  const line = startupMessage({ url: "http://127.0.0.1:1", runtime: composed.runtime, models: ["assistant"] });
+  assert.equal(line.includes("secret-looking-cwd-value"), false);
+  assert.equal(line.includes(TOKEN), false);
+});
+
+test("the optional node appendix is read once, bounded and named by its variable", () => {
+  const missing = nativeEnv({ [PI_NATIVE_ENV.appendixFile]: join(tempStore(), "absent.md") });
+  assert.throws(
+    () => composeGateway(missing),
+    (error: unknown) => error instanceof Error && error.message.includes(PI_NATIVE_ENV.appendixFile),
+  );
+
+  const emptyDir = tempStore();
+  const emptyFile = join(emptyDir, "empty.md");
+  writeFileSync(emptyFile, "   \n");
+  assert.throws(
+    () => composeGateway(nativeEnv({ [PI_NATIVE_ENV.appendixFile]: emptyFile })),
+    (error: unknown) => error instanceof Error && error.message.includes(PI_NATIVE_ENV.appendixFile),
+  );
+
+  const oversized = join(tempStore(), "big.md");
+  writeFileSync(oversized, "x".repeat(MAX_APPENDIX_BYTES + 1));
+  assert.throws(
+    () => composeGateway(nativeEnv({ [PI_NATIVE_ENV.appendixFile]: oversized })),
+    (error: unknown) => error instanceof Error && error.message.includes(PI_NATIVE_ENV.appendixFile),
+  );
+
+  const valid = join(tempStore(), "node.md");
+  writeFileSync(valid, "This client extends the same agent.\n");
+  assert.doesNotThrow(() => composeGateway(nativeEnv({ [PI_NATIVE_ENV.appendixFile]: valid })));
+});
+
+test("vault tools and embedding server tools stay in the explicit pi mode", () => {
+  const withVault = nativeEnv({ [VAULT_ENV.root]: tempStore(), [VAULT_ENV.allow]: "notes" });
+  assert.throws(
+    () => composeGateway(withVault),
+    (error: unknown) => error instanceof Error && error.message.includes(VAULT_ENV.root),
+  );
+
+  assert.throws(
+    () =>
+      composeGateway(nativeEnv(), {
+        serverTools: [{ name: "clock", description: "time", parameters: {}, execute: async () => "12:00" }],
+      }),
+    (error: unknown) => error instanceof Error && error.message.includes(RUNTIME_ENV),
+  );
+});
+
+test("native composition points Pi's agent directory at PI_NATIVE_AGENT_DIR", () => {
+  const previous = process.env[PI_AGENT_DIR_ENV];
+  const env = nativeEnv();
+  delete process.env[PI_AGENT_DIR_ENV];
+  try {
+    assert.doesNotThrow(() => composeGateway(env));
+    assert.equal(resolve(process.env[PI_AGENT_DIR_ENV] ?? ""), resolve(env[PI_NATIVE_ENV.agentDir]!));
+  } finally {
+    if (previous === undefined) delete process.env[PI_AGENT_DIR_ENV];
+    else process.env[PI_AGENT_DIR_ENV] = previous;
+  }
+});
+
+test("a conflicting Pi agent directory is refused instead of splitting the configuration", () => {
+  const previous = process.env[PI_AGENT_DIR_ENV];
+  const other = join(tempStore(), "elsewhere");
+  mkdirSync(other, { recursive: true });
+  try {
+    // The operator names a different directory than the native session uses.
+    assert.throws(
+      () => composeGateway(nativeEnv({ [PI_AGENT_DIR_ENV]: other })),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(PI_AGENT_DIR_ENV) &&
+        error.message.includes(PI_NATIVE_ENV.agentDir) &&
+        !error.message.includes(other),
+      "the error names both variables and no path",
+    );
+  } finally {
+    if (previous === undefined) delete process.env[PI_AGENT_DIR_ENV];
+    else process.env[PI_AGENT_DIR_ENV] = previous;
+  }
 });

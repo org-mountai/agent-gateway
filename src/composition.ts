@@ -1,16 +1,21 @@
 /**
  * Development composition root for `npm start`.
  *
- * The default is still the deterministic fake runtime. A real Pi provider is
- * only composed when the deployment asks for it explicitly with
- * `AGENT_GATEWAY_RUNTIME=pi`; there is no automatic credential, settings or
- * catalog discovery, and no error message ever contains a value.
+ * The default is still the deterministic fake runtime. A real Pi runtime is only
+ * composed when the deployment asks for it explicitly: `AGENT_GATEWAY_RUNTIME=pi`
+ * for the explicit adapter over one OpenAI-chat endpoint, `pi-native` for a
+ * native Pi session with the deployment's own discovery, settings and tools.
+ * There is no ambient default, and no error message ever contains a value.
  *
  * This is a local development entrypoint, not a production deployment recipe.
  */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { GatewayConfig } from "./config.ts";
 import type { ServerTool } from "./runtime.ts";
 import { createFakeRuntime } from "./runtimes/fake.ts";
+import { createPiNativeRuntime } from "./runtimes/pi-native.ts";
 import { createPiProviderRuntime, piProviderOptionsFromEnv } from "./runtimes/pi-provider.ts";
 import { createVaultTools } from "./adapters/vault.ts";
 
@@ -19,7 +24,7 @@ export const VERSION = "0.1.0";
 
 /** Selects which runtime this process composes. Anything else is a startup error. */
 export const RUNTIME_ENV = "AGENT_GATEWAY_RUNTIME";
-export const RUNTIMES = ["fake", "pi"] as const;
+export const RUNTIMES = ["fake", "pi", "pi-native"] as const;
 export type RuntimeKind = (typeof RUNTIMES)[number];
 
 /**
@@ -40,6 +45,37 @@ export const VAULT_ENV = {
 
 /** Default turn budget for server tool results when stored-data tools are composed. */
 export const DEFAULT_SERVER_TOOL_BUDGET_BYTES = 64 * 1024;
+
+/**
+ * The native Pi mode's three paths, and the optional node context.
+ *
+ * There is no default anywhere: a native session runs in a directory, with a Pi
+ * configuration and a store the operator names, because all three decide what the
+ * agent can read and where its conversations live. Model, provider, thinking
+ * level and credentials stay in that agent directory — the deployment's normal Pi
+ * configuration — so this mode reads no model value and prints none.
+ */
+export const PI_NATIVE_ENV = {
+  cwd: "PI_NATIVE_CWD",
+  agentDir: "PI_NATIVE_AGENT_DIR",
+  storeDir: "PI_STORE_DIR",
+  appendixFile: "PI_NATIVE_APPENDIX_FILE",
+} as const;
+
+/**
+ * Pi's own agent-directory variable.
+ *
+ * Pi's built-in MCP extension resolves `mcp.json` from `getAgentDir()`, which
+ * reads this variable and falls back to `~/.pi/agent`. Since a native runtime
+ * names its agent directory explicitly, the two must agree — otherwise the
+ * session would use one configuration and MCP another. Composition points the
+ * process at `PI_NATIVE_AGENT_DIR` when the variable is unset and refuses a
+ * conflicting value.
+ */
+export const PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
+
+/** Upper bound for the node appendix file. A context note larger than this is a mistake. */
+export const MAX_APPENDIX_BYTES = 64 * 1024;
 
 export interface Composition {
   config: GatewayConfig;
@@ -64,6 +100,68 @@ function present(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+/** A required path from the environment; the message names the variable, never a value. */
+function requiredPath(env: Record<string, string | undefined>, name: string): string {
+  const value = present(env[name]);
+  if (value === undefined) {
+    throw new Error(`${name} must be set to a path the deployment owns.`);
+  }
+  return value;
+}
+
+/**
+ * Reads the optional server-side node context for the native mode.
+ *
+ * It is appended below Pi's discovered prompt as one more section, so it explains
+ * a client to the same agent without ever replacing the agent's own instructions.
+ * The file is read once at startup and never hot-reloaded.
+ */
+function nativeAppendix(env: Record<string, string | undefined>): { appendSystemPrompt?: string[] } {
+  const path = present(env[PI_NATIVE_ENV.appendixFile]);
+  if (path === undefined) return {};
+  let raw: Buffer;
+  try {
+    raw = readFileSync(path);
+  } catch {
+    throw new Error(`${PI_NATIVE_ENV.appendixFile} points to a file that cannot be read.`);
+  }
+  if (raw.byteLength > MAX_APPENDIX_BYTES) {
+    throw new Error(`${PI_NATIVE_ENV.appendixFile} must not exceed ${MAX_APPENDIX_BYTES} bytes.`);
+  }
+  const text = raw.toString("utf8").trim();
+  if (text.length === 0) {
+    throw new Error(`${PI_NATIVE_ENV.appendixFile} is empty; unset it or write the node context.`);
+  }
+  return { appendSystemPrompt: [text] };
+}
+
+/**
+ * Points Pi at the same agent directory the native runtime uses.
+ *
+ * Unset is the normal case: the process takes `PI_NATIVE_AGENT_DIR`. A value that
+ * names a different directory is a startup error, because Pi's MCP extension
+ * would then read servers from a configuration the session does not use. The
+ * value never appears in the error.
+ */
+function alignAgentDirectory(env: Record<string, string | undefined>, agentDir: string): void {
+  // The environment object is authoritative: in a real start it *is*
+  // `process.env`, so an operator value is seen either way. A value this function
+  // wrote itself is not an operator decision and can be re-pointed.
+  const configured = present(env[PI_AGENT_DIR_ENV]);
+  if (configured === undefined) {
+    process.env[PI_AGENT_DIR_ENV] = resolve(agentDir);
+    return;
+  }
+  // A `~` path is what Pi expands; comparing the unresolved string would refuse
+  // a value that names the same directory.
+  const expanded =
+    configured === "~" ? homedir() : configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
+  if (resolve(expanded) !== resolve(agentDir)) {
+    throw new Error(`${PI_NATIVE_ENV.agentDir} and ${PI_AGENT_DIR_ENV} must name the same directory.`);
+  }
+}
+
+/** A required value that is not a credential: environment only, never a file or argument. */
 function required(env: Record<string, string | undefined>, name: string): string {
   const value = present(env[name]);
   if (value === undefined) {
@@ -167,10 +265,14 @@ export function composeGateway(
   const embeddingTools = [...(options.serverTools ?? [])];
 
   if (vault !== undefined && runtime !== "pi") {
-    throw new Error(`${VAULT_ENV.root} requires ${RUNTIME_ENV}=pi; the fake runtime executes no server tools.`);
+    throw new Error(
+      `${VAULT_ENV.root} requires ${RUNTIME_ENV}=pi; a native Pi session reads its own workspace and composes no vault tools.`,
+    );
   }
   if (embeddingTools.length > 0 && runtime !== "pi") {
-    throw new Error(`Deployment server tools require ${RUNTIME_ENV}=pi; the fake runtime executes none of them.`);
+    throw new Error(
+      `Deployment server tools require ${RUNTIME_ENV}=pi; a native Pi session brings its own tools instead.`,
+    );
   }
   assertDistinctServerToolNames(embeddingTools);
 
@@ -191,6 +293,15 @@ export function composeGateway(
   };
 
   if (runtime === "fake") return { config, runtime };
+  if (runtime === "pi-native") {
+    const cwd = requiredPath(env, PI_NATIVE_ENV.cwd);
+    const agentDir = requiredPath(env, PI_NATIVE_ENV.agentDir);
+    const storeDir = requiredPath(env, PI_NATIVE_ENV.storeDir);
+    const appendix = nativeAppendix(env);
+    alignAgentDirectory(env, agentDir);
+    const native = createPiNativeRuntime({ cwd, agentDir, storeDir, ...appendix });
+    return { runtime, config: { ...config, runtime: native } };
+  }
 
   const providerOptions = piProviderOptionsFromEnv(env);
   // A misconfiguration would hand the upstream credential to every client.

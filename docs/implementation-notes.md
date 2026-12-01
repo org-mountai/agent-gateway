@@ -53,7 +53,7 @@ src/
   runtimes/fake.ts    deterministic runtime, the executable protocol spec
   runtimes/pi.ts      phase-2 Pi adapter, one low-level Agent per turn
   runtimes/pi-provider.ts   explicit composition for a real OpenAI-chat endpoint
-  runtimes/pi-native.ts     native AgentSession adapter (Schritt A spike)
+  runtimes/pi-native.ts     native AgentSession adapter, one session per turn
   runtimes/pi-mapping.ts    transcript and usage mapping shared by both Pi adapters
   runtimes/pi-session-store.ts   native session files and routing metadata, shared
   runtimes/pi-events.ts     callback-to-async-iterable queue, shared
@@ -62,6 +62,11 @@ tests/                 contract tests at the HTTP seam
 tests/pi-upstream.ts   fake upstream model on Pi's official faux provider
 tests/pi-adapter.test.ts     Pi adapter contract: suspend, forward, resume by id
 tests/pi-native.test.ts      native session: discovery, tools, delegation, resume
+tests/pi-native-http.test.ts native mode over HTTP: text, streaming, tools, recovery
+tests/pi-native-extensions.test.ts  codemode, tool_search, MCP (in-process and stdio)
+tests/pi-native-reload.test.ts      per-turn discovery, resume prompt, sampling, compaction
+tests/mcp-fixture.ts         in-process MCP server for the extension tests
+tests/fixtures/mcp-echo-server.mjs  the stdio server the discovery test spawns
 ```
 
 ## Pi adapter (phase 2)
@@ -629,61 +634,110 @@ Measured against the installed 1.7.0 SDK, and covered by `tests/pi-native.test.t
 | Text, abort, dispose | `message_update.text_delta` streams; `session.abort()` ends the run with `stopReason: "aborted"`; `dispose()` releases the session |
 | Failed turns | Pi persists every finalized message, so a failed or aborted turn is omitted from the projected context with `appendContextEdit(id, null)` — the file keeps the attempt, the model does not see it, and a retry appears once |
 
-### What this spike does *not* prove
+### What Schritt A did not prove, and Schritt B closed
 
-The CLI loads three extensions the SDK does not: `codemode`, `tool_search` and
-MCP. This spike therefore proves AGENTS.md, skills, prompt templates and
-`read`/`bash`/`edit`/`write` — **not** the full toolset a person gets from the
-`pi` binary. Schritt B has to:
+Schritt A proved AGENTS.md, skills, prompt templates and
+`read`/`bash`/`edit`/`write`. It did not load the three extensions the CLI loads
+and the SDK does not (`codemode`, `tool_search`, MCP), it discovered resources
+once per runtime, and it wrapped the stream function for sampling. Schritt B
+closes all three: the extensions are in the loader with activation left to
+`defaultTools`, every session binds and tears down its extensions, discovery runs
+per turn, and sampling fronts the model runtime instead of the stream function.
+The sections below record the measured behaviour and the cost; what remains
+unmeasured is a real upstream in native mode.
 
-- add `createCodemodeExtension()`, `createToolSearchExtension()` and
-  `createMcpExtension()` to the loader's `extensionFactories` as shown in SDK
-  example 14, and activate `codemode`/`tool_search` through the `defaultTools`
-  setting (`["+codemode", "+tool_search"]`) or an explicit `tools` list;
-- call `session.bindExtensions({})` so `session_start` fires and MCP servers
-  connect — nothing in this runtime binds extensions today;
-- prove all of it with a test, including one MCP-exposed tool reaching the model.
-
-That collides with this adapter's current API: `PiNativeLoaderOptions` omits
-`extensionFactories` so the client-tool guard cannot be displaced. Schritt B has
-to decide whether the adapter accepts deployment extension factories (and appends
-its guard after them) or exposes a narrower hook.
-
-Loader lifetime is a second B obligation: resources are discovered once per
-runtime, like the CLI does per process, so a changed `AGENTS.md`, skill or
-extension file is **not** picked up until the runtime is recreated — and the
-registered tool-name set used for collision checks has the same lifetime. Schritt
-B must choose and test a reload policy (per turn, on change, or explicit
-`reload()`) instead of leaving it implicit.
-
-Sampling is a third: `maxTokens`, `temperature` and `toolChoice` are applied by
-wrapping `agent.streamFunction`. The wrapper is no longer the function
-`AgentSession` marked with `markRuntimeStreamFunction(..., modelRuntime)`, so the
-session prepares auth for summaries itself instead of trusting the runtime.
-Schritt B must re-mark the wrapper and cover auth, summaries and compaction with
-tests.
-
-One decision is settled and not a gap: client text is never interpreted as a Pi
-CLI command. User turns are prompted with `expandPromptTemplates: false`, so
-`"/compact"` reaches the model as text and no skill command, extension command or
-prompt template runs on the server. Skills stay prompt context — their listing is
-discovered and announced, which is what a chat client can read.
-
-Open gaps this spike does not close:
+Still open, by design:
 
 - `agent.continue()` bypasses `AgentSession`'s prompt preparation. It therefore
   skips `before_agent_start` handlers, the pre-run compaction check and the
   system-prompt diff. A native session is only continued after a real prompt turn
   created its system-prompt entry; a conversation with no session whose request
   ends in tool results is refused (`unsupported_turn_shape`) instead of running
-  without a policy.
+  without a policy. This is also what keeps a resumed client call in the prompt it
+  was opened with.
 - A resumed request sends the system prompt where Pi replayed it, not
   necessarily as the first message. That is Pi's native continuation layout.
 - A turn that runs a native tool and a client-owned tool in the same batch keeps
   looping, because early termination needs every result of the batch to set it.
   The client then receives the call it was handed and the text that followed.
-- The adapter is not composed by `src/composition.ts` yet: Schritt A measures it,
-  Schritt B puts it behind the HTTP contract.
+- A client text that looks like a Pi command stays text (`expandPromptTemplates:
+  false`); skills remain prompt context, and no Pi command runs from an API call.
+
+## Native Pi mode behind the HTTP contract (Schritt B)
+
+Schritt A measured the adapter. Schritt B composes it as a runtime mode and puts
+it behind the same public contract as the fake and explicit runtimes:
+`AGENT_GATEWAY_RUNTIME=pi-native` with `PI_NATIVE_CWD`, `PI_NATIVE_AGENT_DIR`,
+`PI_STORE_DIR` and the optional `PI_NATIVE_APPENDIX_FILE`. The default stays
+`fake`; `pi` and the read-only knowledge root are unchanged.
+
+### Measured facts that shaped the design
+
+- **One loader generation per session.** Sessions created from one
+  `DefaultResourceLoader` share its extension runtime, and `AgentSession.dispose()`
+  invalidates it. Measured: after disposing the probe session, the next session
+  from the same loader failed in `session_start` with the stale-context message,
+  thrown by Pi's MCP extension. The adapter therefore builds a fresh loader for
+  every session — which is also what makes changed `AGENTS.md`/skill files visible
+  on the next turn, without a process restart.
+- **`session_shutdown` before disposal.** `AgentSession.dispose()` alone emits no
+  `session_shutdown`, and Pi's MCP extension hangs its connections off that event.
+  Measured: after disposing a session with a stdio MCP server, the process kept
+  six active handles and did not exit. Teardown now follows Pi's own
+  `AgentSessionRuntime.teardownCurrent`: abort, emit `session_shutdown`, dispose.
+- **MCP reads the process agent directory.** Pi's MCP extension resolves
+  `mcp.json` through `getAgentDir()`, i.e. `PI_CODING_AGENT_DIR`, not the SDK's
+  `agentDir` option. Composition sets that variable from `PI_NATIVE_AGENT_DIR`
+  when it is unset and refuses a conflicting value.
+- **Sampling needs the runtime, not the stream function.** Wrapping
+  `agent.streamFunction` loses the `markRuntimeStreamFunction` link that
+  `AgentSession` checks before preparing auth for summaries, and Pi does not
+  export the marking function. The adapter fronts the turn's `ModelRuntime` with a
+  proxy instead, so `createAgentSession` marks the proxy and the link holds.
+- **MCP readiness is bounded twice.** Pi exposes no public readiness signal: its
+  MCP extension connects on `session_start`, waits for `direct` servers only
+  inside its own `before_agent_start`, and reports problems through its UI
+  context. The adapter therefore waits on the tool registry (settled after two
+  stable polls), bounded by `mcpReadyTimeoutMs` (default 10 s, also handed to Pi as
+  `startupWaitMs` so the bounds cannot stack). A turn requires at least one
+  registered `mcp__*` tool when MCP is configured (`mcpToolsRequired`, default
+  true) and fails with `mcp_not_ready` otherwise; the probe only takes a best-effort
+  snapshot with a tighter bound, so a slow server cannot stall every request.
+- **Tool names are reserved conservatively.** `getAllTools()` reports registered
+  definitions, including inactive ones. The probe (`session_start` bound, MCP
+  given a bounded chance to connect) feeds `AgentRuntime.reservedToolNames()`,
+  which the request path merges with the static names for the existing 400
+  `tool_name_conflict`. The turn also checks its own registry before running.
+
+### Cost, measured on this machine
+
+Fixture: temporary workspace with one skill and one `AGENTS.md`, no MCP server,
+Pi's faux provider. Cold turn (probe + loader + session) 18.6 ms; warm turns
+(loader + session per turn) median 2.8 ms, range 2.1–4.0 ms over ten turns. Not
+measured: a large vault, a real provider, or MCP servers per turn — an MCP server
+is connected and torn down with its turn, so its spawn cost is paid per turn.
+
+### Coverage (193 tests)
+
+New in this step, all deterministic and in temporary directories: JSON/SSE text,
+client tool call and resume, restart recovery without a conversation header, auth,
+cancellation, idempotency replay, the 400 collision before runtime work;
+`AGENTS.md`/skill change visible on the next turn; resumed call keeps its original
+prompt and never sends an empty system message; two conversations in parallel with
+different client tools; sampling reaching the provider; real compaction with Pi's
+own settings and a faux model; `codemode`/`tool_search` activation following
+`defaultTools`; an MCP tool through Pi's extension with an in-process transport;
+a real stdio MCP server discovered from a temporary `mcp.json`; a slow server
+whose tool is declared in the first request; a server that never answers failing
+the turn with `mcp_not_ready`; a start failure after MCP connected leaving no
+server process behind; a deployment
+extension that cannot displace the client-tool guard; an extension that fails at
+`session_start` failing the turn instead of shrinking the agent; disposing a
+conversation mid-turn.
+
+Not measured: a real upstream in native mode (no provider, no credential, no
+vault), and every claim about a real host. Layers 3–5 in `testing.md` still need
+their own run.
 
 ## Fake runtime script
 

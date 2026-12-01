@@ -7,10 +7,15 @@ the GUI cases — reopening a conversation, cancellation with repeated aborts, a
 reconnect — are green on both routes. Only reasoning aliases against an upstream
 that actually emits reasoning remain unexercised. The phase-5 slice (prompt file,
 read-only knowledge root, per-turn result budget, reserved tool names) is covered by
-layer 2 — 161 of the 168 tests are the HTTP contract, the rest measure the
-native-session adapter directly — and, as a read-only deployment, by layer 5: a
-separate companion installation measured on both routes. Nothing in this slice has
-been measured with a write path, a host action or a task owner, because none exists.
+layer 2, and as a read-only deployment by layer 5: a separate companion
+installation measured on both routes. The native Pi mode added later is covered by
+the same layer with a second fake-upstream runtime: 193 tests total, including
+Pi's own `codemode`, `tool_search` and MCP — measured once with an in-process
+transport and once with a real stdio server spawned from a temporary `mcp.json`,
+neither using a network or a credential. The native adapter's own tests do execute shell commands and write files — in
+throwaway temporary workspaces, never on a companion host. What neither layer has
+measured is a real companion deployment in native mode: no real upstream, no
+credential, no vault, no host action, no task owner.
 
 ## Layers
 
@@ -18,6 +23,7 @@ been measured with a write path, a host action or a task owner, because none exi
 contract fixtures + fake runtime
              ↓
        real Pi adapter + fake upstream
+       native Pi session + fake upstream (incl. local stdio MCP)
              ↓
        real upstream + standalone client
              ↓
