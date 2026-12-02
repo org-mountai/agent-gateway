@@ -306,8 +306,9 @@ unchanged, its unit stays installed, and it is the rollback: stopping the compan
 unit leaves the direct route exactly as it was.
 
 Everything in this runbook applies — same entrypoint, same environment file format,
-same hardening, same single-process rule. The differences that define the
-companion:
+same hardening, same single-process rule. (A *full-agent* canary has the opposite
+hardening needs; it is the separate section below.) The differences that define the
+read-only companion:
 
 - **Prompt from a file.** `AGENT_GATEWAY_SYSTEM_PROMPT_FILE` instead of one inline
   line, so the policy is a document the operator maintains and reviews.
@@ -337,6 +338,74 @@ and conversation continuity answered from the export on the direct route and thr
 the proxy, and one read-only device tool executed locally on the client. Not measured
 there, because none of it exists: any write, any host action, any task ownership or
 any automatic reconciliation.
+
+## A full-agent canary next to the read-only companion
+
+The read-only companion above answers from an export. This section describes the
+*other* deployment that the native mode makes possible: the gateway runs the
+deployment's own agent — its working copy, its `AGENTS.md`, its skills, its shell —
+as the same normal user who owns that working copy and that Pi configuration. It is
+a separate, reversible canary, not a change to the running service.
+
+**What it is, stated plainly.** The agent has the file and shell rights of the user
+the unit runs as. That is the point of the mode, and no sentence in this repository
+claims otherwise: there is no sandbox, no read-only boundary and no reduced
+toolbox. A client that reaches this listener can make that user's agent read, run
+and write what that user can. The access boundary is therefore exactly two things:
+a listener that is only reachable inside the private network, and a dedicated API
+credential per client. Nothing else in the unit pretends to be a security boundary
+for the agent's own actions.
+
+- **Separate everything.** Its own unit, its own `AGENT_GATEWAY_TOKEN`, its own
+  listener (address and port), its own `PI_STORE_DIR`, its own
+  `PI_NATIVE_AGENT_DIR`. Never point it at the running service's store, token or
+  port.
+- **Same user as the agent.** `User=` is the normal account that owns the working
+  copy and the Pi configuration; do not invent a synthetic user for it and do not
+  run it as root. A different user changes what `AGENTS.md`, skills, extensions,
+  `auth.json` and the agent's own shell can see.
+- **`ProtectHome=true` is incompatible.** The working copy and the Pi configuration
+  live below that user's home, and the agent's tools resolve paths there. Hiding
+  `/home` hides the agent from itself. Keep `ProtectHome` off for this unit and say
+  why in the unit file.
+- **The hardening template is not the right shape.** `ProtectSystem=strict` with a
+  single `ReadWritePaths=` describes a service that only writes its store. A
+  full-agent unit writes wherever the user may write; enabling that template and
+  then widening `ReadWritePaths` until it works produces a misleading unit. Keep
+  `NoNewPrivileges`, `PrivateDevices` and the capability drops if they fit, and
+  drop every restriction that would contradict the agent's own file and shell
+  rights.
+- **Rollback is the untouched read-only service.** Start the canary beside it,
+  keep both until acceptance, and stop the canary unit to fall back. Nothing about
+  the old service changes while the canary runs.
+
+Before starting it, and again after every Pi update, check that the gateway's
+bundled Pi and the CLI on that host are the same version:
+
+```sh
+pi --version
+npm ls @earendil-works/pi-coding-agent --depth=0
+```
+
+This repository pins Pi exactly (`1.7.0`), and the native mode is written against
+that version's SDK. A CLI on the host that differs, or a global `pi` resolving to
+another install, means the CLI and the gateway do **not** run an identical runtime
+version: the agent's own configuration may then be read by one version and served
+by another. Report the two versions instead of claiming they match.
+
+Smoke checks are the generic ones from *Start and status*, run against the
+canary's own listener and token: `GET /healthz` for the bound listener, and an
+authenticated `GET /v1/models` for the credential. There is no native-specific
+probe, and this runbook does not add one: a turn that runs the agent would be a
+host action and must be agreed separately, one harmless command at a time. After
+acceptance, the export path of the read-only service can be retired; until then it
+stays as the documented rollback.
+
+The first such canary has been measured once on the direct route against a real
+model: the live checkout's focus file, one agreed read-only server command, text and
+streaming, and a native client tool round trip through a resume. The record is in
+[testing](testing.md) and [the Open Minis notes](integrations/open-minis.md); it is
+one direct-route observation, not a general claim about this mode.
 
 ## Unit template
 
@@ -533,5 +602,11 @@ The code has no retention policy. Growth is unbounded, and nothing prunes it.
   client configuration; those belong to the phase 4/5 verification steps in
   [testing](testing.md) and [plan](plan.md), and the one measured proxy run is
   recorded in [the Bifrost notes](integrations/bifrost.md).
+- A native-mode full-agent deployment has been measured **once**, on the direct
+  route: same-user unit, real working copy, one agreed read-only server command and
+  a native client tool round trip (see [testing](testing.md#layer-5b-real-native-full-agent-canary-direct-only)).
+  Still unmeasured for that mode: any proxy route, any write to the working copy,
+  any cutover of a productive default, any performance statement, and production
+  readiness.
 - No credentials, hostnames or addresses appear in this repository. Use
   placeholders in any issue, review or report derived from this document.

@@ -9,13 +9,16 @@ that actually emits reasoning remain unexercised. The phase-5 slice (prompt file
 read-only knowledge root, per-turn result budget, reserved tool names) is covered by
 layer 2, and as a read-only deployment by layer 5: a separate companion
 installation measured on both routes. The native Pi mode added later is covered by
-the same layer with a second fake-upstream runtime: 193 tests total, including
+the same layer with a second fake-upstream runtime: 196 tests total, including
 Pi's own `codemode`, `tool_search` and MCP — measured once with an in-process
 transport and once with a real stdio server spawned from a temporary `mcp.json`,
-neither using a network or a credential. The native adapter's own tests do execute shell commands and write files — in
-throwaway temporary workspaces, never on a companion host. What neither layer has
-measured is a real companion deployment in native mode: no real upstream, no
-credential, no vault, no host action, no task owner.
+neither using a network or a credential. The native adapter's own tests do execute
+shell commands and write files — in throwaway temporary workspaces, never on a
+companion host. What has been measured on a host is layer 5b: one real native-mode
+canary on the direct route, with a real hosted model, the live working copy, one
+agreed read-only server command and a native client tool round trip through a
+resume. Still unmeasured in this mode: any write to the working copy, any other
+host action, any proxy route, cost, and production readiness.
 
 ## Layers
 
@@ -32,6 +35,8 @@ contract fixtures + fake runtime
  optional proxy path (Bifrost), same tests again   (layer 4b, measured once)
              ↓
  separate companion installation, read-only tools   (layer 5, measured once)
+             ↓
+ native full-agent canary, direct route, real model  (layer 5b, measured once)
 ```
 
 A passing layer never substitutes for the next. In particular, a text-only
@@ -214,6 +219,45 @@ automatic reconciliation between the export and its source — the export is a
 **snapshot**, so "current" means "as of the last export". Recorded without host
 addresses, provider or key labels, conversation or session identifiers, message
 contents, device values or credentials.
+
+## Layer 5b: real native full-agent canary, direct only
+
+Measured once, in a **real native-mode deployment**: the gateway ran the
+deployment's own agent as the same normal user who owns the working copy and its
+Pi configuration, with the live working copy as `cwd` and Pi `1.7.0` bundled in
+the gateway. It ran beside the read-only companion of layer 5, on its own
+listener, credential and store; the existing services stayed up as the rollback,
+and no productive default was changed.
+
+Green on the direct private route, with a real hosted model behind a dedicated
+provider entry and a real device client:
+
+1. `GET /healthz` and the authenticated model read against that listener;
+2. identity, server and vault context answered from the **live working copy** —
+   the current focus file was read out of the checkout, not from an export or a
+   prompt guess;
+3. exactly one agreed harmless read-only command executed **server-side** by the
+   agent in that checkout (`git status --short --branch`); its output is the one
+   host fact this run produced;
+4. plain text and streamed SSE answers from the real upstream;
+5. a native client tool call suspended by the gateway, executed **on the device**,
+   and resumed with the real result, in that same chat;
+6. conversation continuity across turns in the same conversation.
+
+Restart recovery is **not** claimed by this layer: the real client chat was not
+restarted and not reopened. That case is covered separately, as a host-direct
+runtime test against the running gateway (stop/start the runtime, deliver the
+waiting tool result, check the answer uses it) — not through the client GUI.
+
+Not covered by this layer, and deliberately not implied: any Bifrost/proxy route
+(not configured for this canary), any write to the working copy beyond a read-only
+command, any other host action, permissions or hardening on that host, cost,
+latency as a performance claim, or production readiness. Recorded without host
+names, addresses, ports, credentials, conversation or session identifiers, message
+contents or device values.
+
+The client-side pitfall this run exposed is written up in
+[the Open Minis notes](integrations/open-minis.md#native-full-agent-canary).
 
 ## Real-client safety rehearsal
 

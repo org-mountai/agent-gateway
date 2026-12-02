@@ -210,6 +210,64 @@ restart could not be attributed to a conversation
 ([details](#restart-and-reconnect)). The client's own agent loop, memory and
 device execution were untouched throughout.
 
+## Native full-agent canary
+
+Measured once, on the direct private route, against a **native full-agent
+deployment**: the gateway ran the deployment's own agent as the same normal user
+who owns the working copy and its Pi configuration, with that live checkout as
+`cwd`, its own listener, credential and store, beside the read-only companion and
+without changing any productive default. A real hosted model answered; no proxy was
+involved. This was the first time a client reached the deployment's actual agent
+rather than a read-only export.
+
+Recorded as behaviour, not as payloads: no host names, addresses, ports,
+credentials, provider or model labels, conversation or session identifiers, message
+contents or device values.
+
+Green through a dedicated provider entry and one test conversation:
+
+- identity, server and vault context answered from the **live checkout** — the
+  current focus file was read out of the working copy;
+- exactly one agreed harmless read-only server command,
+  `git status --short --branch`, executed by the agent in that checkout, with its
+  output as the answer;
+- non-streamed and streamed text from the real model, terminating in one `[DONE]`;
+- a native client tool call, suspended by the gateway, executed **on the device**,
+  and resumed with the real result, in that same chat;
+- conversation continuity across turns in that chat.
+
+Not exercised in this run, and therefore not claimed: reopening the chat after
+leaving it, and any restart of the client. Restart recovery for that mode was
+checked as a host-direct runtime test against the running gateway, not through the
+GUI.
+
+Not measured here: any Bifrost/proxy route for this mode, any write to the working
+copy beyond the read-only command, any other host action, and anything about cost,
+latency as a claim, or production readiness.
+
+### Backtick commands are not a tool round trip
+
+A finding about this client, not about the gateway: text of the form
+`` `some command` `` in the user prompt can be interpolated and executed
+**locally by the app on the device** before the request is even sent. The command
+then really ran — just never through the gateway and never as a model tool call.
+The model only sees the substituted result as ordinary text, so there is no
+`tool_use`, the gateway forwards nothing, and no server-mediated round trip
+happened. Writing the instruction unescaped (without the backtick form) produced a
+real call.
+
+Consequences when testing this client against a gateway:
+
+- the server cannot tell whether the app already substituted and ran something
+  before the request, so neither an answer that *mentions* a command nor a command
+  whose effect is visible proves a gateway round trip;
+- the evidence for a real round trip is the visible `tool_use` followed by a
+  `tool_result` for that call id, plus the gateway's own record of the forwarded
+  call and the resumed turn;
+- for a test that must exercise the server-side agent, phrase the instruction so the
+  client sees the command as ordinary text, and keep it to one agreed read-only
+  command.
+
 ## Reasoning effort
 
 Measured against the client's own source (`OpenMinis/OpenMinis`, read 2026-11-30;

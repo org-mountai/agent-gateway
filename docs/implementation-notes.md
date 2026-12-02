@@ -717,7 +717,7 @@ Pi's faux provider. Cold turn (probe + loader + session) 18.6 ms; warm turns
 measured: a large vault, a real provider, or MCP servers per turn — an MCP server
 is connected and torn down with its turn, so its spawn cost is paid per turn.
 
-### Coverage (193 tests)
+### Coverage (196 tests)
 
 New in this step, all deterministic and in temporary directories: JSON/SSE text,
 client tool call and resume, restart recovery without a conversation header, auth,

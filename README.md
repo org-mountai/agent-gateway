@@ -67,7 +67,7 @@ model with no price, so rate limits — not budgets — are the enforced bound. 
 [the Bifrost notes](docs/integrations/bifrost.md).
 
 ```sh
-npm test             # 193 tests, node:test
+npm test             # 196 tests, node:test
 npm run typecheck
 ```
 
