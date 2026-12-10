@@ -1,0 +1,12 @@
+.git
+.gitignore
+node_modules
+tests
+docs
+client
+*.log
+.sessions
+.state
+.env
+.env.*
+!.env.example

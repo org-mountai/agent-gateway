@@ -1,0 +1,14 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "defaultProvider": "deepseek",
+  "defaultModel": "deepseek-chat",
+  "defaultThinkingLevel": "off",
+  "enabledModels": [
+    "deepseek/deepseek-chat"
+  ],
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 16000,
+    "keepRecentTokens": 8000
+  }
+}
