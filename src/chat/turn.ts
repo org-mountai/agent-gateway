@@ -32,6 +32,11 @@ export async function* runTurn(
         "The runtime requested a tool the client did not offer.",
       );
     }
+    // A runtime that reports a generic abort must not hide the gateway's stated
+    // reason (timeout or client close). The reason is the more precise fact.
+    if (event.type === "failed" && signal.aborted && signal.reason instanceof GatewayError) {
+      throw signal.reason;
+    }
     yield event;
   }
 

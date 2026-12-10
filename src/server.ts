@@ -371,6 +371,13 @@ async function runCompletion(input: CompletionInput): Promise<void> {
       runtime.idempotency.complete(scope, recorded);
     }
     writeJsonPayload(response, 200, payload, headers);
+  } catch (error) {
+    // The gateway owns the cancellation reason; a runtime-specific abort error
+    // must not turn a stated 504 timeout (or 499 client close) into a 502.
+    if (controller.signal.aborted && controller.signal.reason instanceof GatewayError) {
+      throw controller.signal.reason;
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     lease.release();

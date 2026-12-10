@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_SERVER_TOOL_BUDGET_BYTES,
+  LIMITS_ENV,
   MAX_APPENDIX_BYTES,
   PI_AGENT_DIR_ENV,
   PI_NATIVE_ENV,
@@ -56,6 +57,28 @@ test("an unconfigured start composes the fake runtime and needs no provider valu
   assert.equal(config.principals[0]?.id, "local");
   assert.equal(config.principals[0]?.credential, TOKEN);
   assert.deepEqual(config.principals[0]?.models, ["assistant"]);
+});
+
+test("the turn budget is shortened only by an explicit positive integer", () => {
+  const shortened = composeGateway({
+    AGENT_GATEWAY_TOKEN: TOKEN,
+    [LIMITS_ENV.requestTimeoutMs]: "50",
+  });
+  assert.equal(shortened.config.limits?.requestTimeoutMs, 50);
+
+  const unset = composeGateway({ AGENT_GATEWAY_TOKEN: TOKEN });
+  assert.equal(unset.config.limits, undefined, "the default 120 s budget must stay implicit");
+
+  for (const value of ["0", "-1", "1.5", "50ms", "99999999999999999999"]) {
+    assert.throws(
+      () => composeGateway({ AGENT_GATEWAY_TOKEN: TOKEN, [LIMITS_ENV.requestTimeoutMs]: value }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(LIMITS_ENV.requestTimeoutMs) &&
+        !error.message.includes(value),
+      `${JSON.stringify(value)} must be rejected without echoing the value`,
+    );
+  }
 });
 
 test("the runtime is selected by name and defaults to fake", () => {

@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { GatewayConfig } from "./config.ts";
+import type { GatewayLimits } from "./limits.ts";
 import type { ServerTool } from "./runtime.ts";
 import { createFakeRuntime } from "./runtimes/fake.ts";
 import { createPiNativeRuntime } from "./runtimes/pi-native.ts";
@@ -26,6 +27,17 @@ export const VERSION = "0.1.0";
 export const RUNTIME_ENV = "AGENT_GATEWAY_RUNTIME";
 export const RUNTIMES = ["fake", "pi", "pi-native"] as const;
 export type RuntimeKind = (typeof RUNTIMES)[number];
+
+/**
+ * Deployment overrides for the hard caps.
+ *
+ * Only the turn budget is exposed here: it is the one limit an Agent Box must
+ * be able to shorten for a bounded enforcement test. The other caps keep their
+ * safe defaults and are not silently loosened by an environment typo.
+ */
+export const LIMITS_ENV = {
+  requestTimeoutMs: "AGENT_GATEWAY_REQUEST_TIMEOUT_MS",
+} as const;
 
 /**
  * The optional read-only knowledge root.
@@ -249,6 +261,27 @@ function vaultConfiguration(env: Record<string, string | undefined>): VaultConfi
 }
 
 /**
+ * Reads the optional turn-budget override.
+ *
+ * A malformed value is a startup error that names the variable only; a value is
+ * never echoed, because the same message format is used for credentials.
+ */
+function gatewayLimitsFromEnv(
+  env: Record<string, string | undefined>,
+): Partial<GatewayLimits> | undefined {
+  const raw = present(env[LIMITS_ENV.requestTimeoutMs]);
+  if (raw === undefined) return undefined;
+  if (!/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error(`${LIMITS_ENV.requestTimeoutMs} must be a positive integer number of milliseconds.`);
+  }
+  const requestTimeoutMs = Number(raw);
+  if (!Number.isSafeInteger(requestTimeoutMs)) {
+    throw new Error(`${LIMITS_ENV.requestTimeoutMs} must be a positive integer number of milliseconds.`);
+  }
+  return { requestTimeoutMs };
+}
+
+/**
  * Builds the gateway configuration from an environment object the caller owns.
  *
  * `pi` requires exactly the variables `piProviderOptionsFromEnv` reads; nothing
@@ -284,12 +317,14 @@ export function composeGateway(
 
   const principalId = present(env["AGENT_GATEWAY_PRINCIPAL_ID"]) ?? "local";
   const credential = required(env, "AGENT_GATEWAY_TOKEN");
+  const limitOverrides = gatewayLimitsFromEnv(env);
 
   const config: GatewayConfig = {
     version: VERSION,
     principals: [{ id: principalId, credential, models: modelIds }],
     models: modelIds.map((id) => ({ id })),
     runtime: createFakeRuntime(),
+    ...(limitOverrides === undefined ? {} : { limits: limitOverrides }),
   };
 
   if (runtime === "fake") return { config, runtime };
