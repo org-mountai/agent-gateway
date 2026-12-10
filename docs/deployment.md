@@ -591,6 +591,19 @@ The code has no retention policy. Growth is unbounded, and nothing prunes it.
 - Back up by copying the directory while stopped. There is no export endpoint and
   no conversation listing to reconstruct it from.
 
+## Rootless box template
+
+[`deploy/box/`](../deploy/box/README.md) is a separate, deliberately small
+rootless template: one rootless Docker daemon per box, one container, Node 24.21.0
+and Pi 1.7.0 pinned by image digest/lockfile, separate workspace/agent/store
+volumes and a direct read-only auth bind (no runtime copy). It is not part of the systemd
+deployment above. One synthetic Box A passed the independent smoke proof on eden. Phase 2
+prepares a second box under its own Unix user and daemon (`agentbox-b`, port 18788) plus a
+fail-closed isolation proof and a real limit proof; **Box B has not been started**, so no
+two-box claim is made yet. The persistent-volume disk cap is an open blocker: rootless
+overlay2 on this ext3 host ignores `--storage-opt size`, and only `/tmp`'s tmpfs is enforced.
+The README records the exact setup/measurement commands, hardening flags and rollback.
+
 ## What this runbook deliberately does not claim
 
 - One start on one Debian host, checked by hand. No restart policy, update,
